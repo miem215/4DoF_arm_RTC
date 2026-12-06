@@ -24,9 +24,11 @@ private:
     // Use OSQPInt as Eigen's SparseMatrix storage index for zero-copy CSC handoff
     using SparseMat = Eigen::SparseMatrix<OSQPFloat, Eigen::ColMajor, OSQPInt>;
     using Triplet   = Eigen::Triplet<OSQPFloat, OSQPInt>;
+    using VecOSQP   = Eigen::Matrix<OSQPFloat, Eigen::Dynamic, 1>;
+    using Mat8X     = Eigen::Matrix<double, 8, Eigen::Dynamic>;
+    using Mat4X     = Eigen::Matrix<double, 4, Eigen::Dynamic>;
 
     // Constant cost weights matching controller.py
-    // compile time constants => CPU insructions or read-only static memory. 
     static constexpr double W_TRACK_STAGE    = 500.0;
     static constexpr double W_TRACK_TERMINAL = 1000.0;
     static constexpr double W_CONTROL        = 0.2;
@@ -42,26 +44,27 @@ private:
 
     KinematicsEngine kin_;
 
-    // Pre-allocated QP matrices/vectors (A_ is constant; P_, c_, l_, u_ update each solve)
-    //heap
+    // Pre-allocated QP matrices/vectors (sparsity patterns built once in ctor)
     SparseMat A_;
     SparseMat P_;
-    Eigen::Matrix<OSQPFloat, Eigen::Dynamic, 1> c_;
-    Eigen::Matrix<OSQPFloat, Eigen::Dynamic, 1> l_;
-    Eigen::Matrix<OSQPFloat, Eigen::Dynamic, 1> u_;
+    VecOSQP c_;
+    VecOSQP l_;
+    VecOSQP u_;
 
-    // Separate warm-start storage matching controller.py (prev_X, prev_U)
+    // Pre-allocated linearization & warm-start buffers (zero heap allocs in solve())
     bool has_warm_start_ = false;
-    //heap
-    Eigen::MatrixXd prev_X_; // 8 x (N+1)
-    Eigen::MatrixXd prev_U_; // 4 x N
+    Mat8X X_lin_;    // 8 x (N+1)
+    Mat8X prev_X_;   // 8 x (N+1)
+    Mat4X prev_U_;   // 4 x N
+    VecOSQP z_warm_; // n_vars_
+    VecOSQP y_warm_; // n_constraints_
+    VecOSQP prev_y_; // n_constraints_
 
     void buildConstraintMatrix();
-    void buildCostMatrices(
-        //heap
-        const Eigen::MatrixXd& X_lin,
+    void initCostMatrixPattern();
+    void initSolver();
+    void updateCostMatrices(
         const Eigen::Vector3d& target_pos,
-
         double kstiff_est
     );
     Eigen::Vector4d computeFallbackPD(

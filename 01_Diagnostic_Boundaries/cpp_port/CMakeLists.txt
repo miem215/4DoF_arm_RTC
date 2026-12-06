@@ -33,4 +33,36 @@ add_executable(test_kinematics
     src/test_kinematics.cpp
     src/nmpc_controller.cpp
 )
-target_link_libraries(test_kinematics PRIVATE Eigen3::Eigen)
+target_link_libraries(test_kinematics PRIVATE Eigen3::Eigen osqpstatic)
+
+# --- MuJoCo C SDK ---
+set(MUJOCO_DIR "D:/MuJoCo" CACHE PATH "Path to MuJoCo C SDK root (containing include/, lib/, bin/)")
+find_path(MUJOCO_INCLUDE_DIR
+    NAMES mujoco/mujoco.h
+    HINTS "${MUJOCO_DIR}/include" "$ENV{MUJOCO_DIR}/include"
+)
+find_library(MUJOCO_LIBRARY
+    NAMES mujoco
+    HINTS "${MUJOCO_DIR}/lib" "$ENV{MUJOCO_DIR}/lib"
+)
+
+if(MUJOCO_INCLUDE_DIR AND MUJOCO_LIBRARY)
+    add_executable(arm_rt_sim
+        src/main.cpp
+        src/kinematics.cpp
+        src/filter.cpp
+        src/nmpc_controller.cpp
+    )
+    target_include_directories(arm_rt_sim PRIVATE "${MUJOCO_INCLUDE_DIR}")
+    target_link_libraries(arm_rt_sim PRIVATE Eigen3::Eigen osqpstatic "${MUJOCO_LIBRARY}")
+
+    if(WIN32 AND EXISTS "${MUJOCO_DIR}/bin/mujoco.dll")
+        add_custom_command(TARGET arm_rt_sim POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${MUJOCO_DIR}/bin/mujoco.dll"
+                "$<TARGET_FILE_DIR:arm_rt_sim>/mujoco.dll"
+        )
+    endif()
+else()
+    message(WARNING "MuJoCo SDK not found (set -DMUJOCO_DIR=...). Skipping arm_rt_sim target.")
+endif()
