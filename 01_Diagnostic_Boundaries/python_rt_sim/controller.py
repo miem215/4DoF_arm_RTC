@@ -26,6 +26,8 @@ class NMPCController:
     def _build_optimization_graph(self):
         cost = 0
         q_home = ca.vertcat(0.0, 0.0, 0.0, 0.0)
+
+
         
         # Initial state constraint
         self.opti.subject_to(self.X[:, 0] == ca.vertcat(self.p_q_curr, self.p_dq_curr))
@@ -42,9 +44,9 @@ class NMPCController:
             cost += ca.sumsqr(self.X[4:, k]) * 0.2
             
             # 3. Dynamic Posture Weighting
-            dist_to_target = ca.norm_2(ee_pos - self.p_target_pos)
+            dist_to_target = ca.sqrt(ca.sumsqr(ee_pos - self.p_target_pos) + 1e-4)
             max_dist = 2.0
-            dist_ratio = ca.fmax(0.0, ca.fmin(1.0, dist_to_target / max_dist))
+            dist_ratio = ca.tanh(dist_to_target / max_dist)
             distal_penalty = 0.05 + (0.95 * dist_ratio)
             shoulder_penalty = 0.5 - (0.49 * dist_ratio)
             W_posture = ca.diag(ca.vertcat(0.01, shoulder_penalty, distal_penalty, distal_penalty))
@@ -64,7 +66,15 @@ class NMPCController:
         cost += ca.sumsqr(ee_final_pos - self.p_target_pos) * 1000.0 
         
         self.opti.minimize(cost)
-        opts = {'ipopt.print_level': 0, 'print_time': 0}
+        opts = {
+            'ipopt.print_level': 0,
+            'print_time': 0,
+            'ipopt.max_iter': 20,
+            'ipopt.tol': 1e-3,
+            'ipopt.acceptable_tol': 1e-2,
+            'ipopt.warm_start_init_point': 'yes',
+            'ipopt.mu_init': 1e-2,
+        }
         self.opti.solver('ipopt', opts)
 
     def solve(self, q_curr, dq_curr, target_pos, kstiff_est=50000.0):
@@ -75,11 +85,19 @@ class NMPCController:
         self.opti.set_value(self.p_kstiff_est, kstiff_est)
         
         # Warm start initialization
-        self.opti.set_initial(self.X, ca.repmat(ca.vertcat(q_curr, dq_curr), 1, self.N + 1))
+        if hasattr(self, 'prev_X') and hasattr(self, 'prev_U'):
+            X_init = np.hstack((self.prev_X[:, 1:], self.prev_X[:, -1:]))
+            U_init = np.hstack((self.prev_U[:, 1:], self.prev_U[:, -1:]))
+            self.opti.set_initial(self.X, X_init)
+            self.opti.set_initial(self.U, U_init)
+        else:
+            self.opti.set_initial(self.X, ca.repmat(ca.vertcat(q_curr, dq_curr), 1, self.N + 1))
         
         try:
             sol = self.opti.solve()
-            return sol.value(self.U[:, 0])
+            self.prev_X = sol.value(self.X)
+            self.prev_U = sol.value(self.U)
+            return self.prev_U[:, 0]
         except Exception as e:
             q_error = q_home_err = -q_curr
             fallback_u = 20.0 * q_error - 5.0 * dq_curr

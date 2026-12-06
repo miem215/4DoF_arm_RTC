@@ -7,6 +7,7 @@ from scipy.signal import welch, find_peaks
 import matplotlib.pyplot as plt
 from diagnostics import run_frequency_diagnostics, plot_inertia_evolution, plot_timeseries
 from sensitivity_analysis import calculate_sensitivity
+import time
 
 def get_constant_speed_joint_ref(t, amplitude, freq_hz, offset=0.0):
     """
@@ -27,7 +28,7 @@ def main():
     # MATCH THE TIMESTEPS
     dt = 0.02
     model.opt.timestep = 0.0002
-    controller = NMPCController(dt=dt, horizon=20)
+    controller = NMPCController(dt=dt, horizon=10)
     ukf = UnscentedKalmanFilter(dt=dt) 
     
     # Initialize control tracking profiles
@@ -48,6 +49,11 @@ def main():
     torque_command = []
     M_inv_history = []
     joint_names = ['Joint 1 (Base)', 'Joint 2 (Shoulder)', 'Joint 3 (Elbow)', 'Joint 4 (Wrist)']
+    # Real-Time Task Execution Time Logs (in milliseconds)
+    t_ukf_ms = []
+    t_nmpc_ms = []
+    t_id_ms = []
+    t_diag_ms = []
 
     print("Starting Diagnostic Run. Close the viewer window to process frequency analysis.")
 
@@ -69,8 +75,10 @@ def main():
             z_meas = np.concatenate((noisy_pos, noisy_vel))
 
             # --- 2. STATE ESTIMATION (The UKF Pipeline) ---
+            t0 = time.perf_counter()
             ukf.predict(u_prev)
             q_est, dq_est = ukf.update(z_meas)
+            t_ukf_ms.append((time.perf_counter() - t0) * 1000.0)
 
             # --- 3. CONSTANT-SPEED REFERENCE GENERATION ---
             # Generate the constant speed profile for Joint 2 (Shoulder)
@@ -87,16 +95,18 @@ def main():
     
 
             # --- 4. CONTROL LOOP ---
+            t0 = time.perf_counter()
             try:
                 optimal_acc = controller.solve(q_est, dq_est, dynamic_target_pos)
             except Exception as e:
                 print(f"Solver failed: {e}")
                 optimal_acc = np.zeros(4)
-
+            t_nmpc_ms.append((time.perf_counter() - t0) * 1000.0)
             u_prev = optimal_acc.copy()
 
             # --- 5. REAL-WORLD FAULT INJECTION & PHYSICS UPDATE ---
    # 1. Map the 4 optimal accelerations to the correct 5 MuJoCo DoF indices
+            t0 = time.perf_counter()
             data.qacc[0] = optimal_acc[0]  # joint1
             data.qacc[1] = optimal_acc[1]  # joint2 (dummy motor)
             data.qacc[2] = 0.0             # joint2_flex (Assume zero acceleration for the rigid inverse dynamics calculation)
@@ -112,6 +122,7 @@ def main():
             applied_torque[1] = data.qfrc_inverse[1]
             applied_torque[2] = data.qfrc_inverse[3]  # Skip index 2 (the spring)
             applied_torque[3] = data.qfrc_inverse[4]  # Map index 4 (wrist DoF) to index 3 (wrist actuator)
+            t_id_ms.append((time.perf_counter() - t0) * 1000.0)
 
             # 4. INJECT HARDWARE FAULT
             torque_ripple = fault_amplitude * np.sin(2.0 * np.pi * fault_frequency * sim_time)
@@ -127,6 +138,7 @@ def main():
                 
             # --- 6. LOGGING VELOCITY RESIDUALS ---
             # Quantify the deviation between the noisy sensor reality and what the clean UKF model expected
+            t0 = time.perf_counter()
             current_acc_residual = (data.qacc[[0, 1, 3, 4]] - optimal_acc).copy()
 
             
@@ -145,7 +157,7 @@ def main():
             
             # Calculate Torque Residual
             current_torque_residual = M_arm @ current_acc_residual
-
+            t_diag_ms.append((time.perf_counter() - t0) * 1000.0)
             # Append to distinct histories
             acc_history.append(current_acc_residual)
             torque_history.append(current_torque_residual)
@@ -156,6 +168,26 @@ def main():
                 print(f"Simulation Time: {sim_time:.2f} seconds")
             
             viewer.sync()
+
+    # --- REAL-TIME PROFILING SUMMARY ---
+    if len(t_nmpc_ms) > 10:
+        # Skip the first 5 steps to exclude solver cold-start/JIT warmup
+        tasks = {
+            "UKF (State Estimation)": np.array(t_ukf_ms[5:]),
+            "NMPC (CasADi/IPOPT)   ": np.array(t_nmpc_ms[5:]),
+            "Inverse Dynamics      ": np.array(t_id_ms[5:]),
+            "Online Diagnostics    ": np.array(t_diag_ms[5:]),
+        }
+        print("\n=== REAL-TIME EXECUTION PROFILE (Period T = {:.1f} ms) ===".format(dt * 1000.0))
+        print(f"{'Task':<24} | {'Mean (ms)':>9} | {'P99 (ms)':>9} | {'WCET (ms)':>9} | {'Util (WCET/T)':>13}")
+        print("-" * 76)
+        total_wcet = 0.0
+        for name, arr in tasks.items():
+            mean_v, p99_v, wcet_v = np.mean(arr), np.percentile(arr, 99), np.max(arr)
+            total_wcet += wcet_v
+            print(f"{name:<24} | {mean_v:9.3f} | {p99_v:9.3f} | {wcet_v:9.3f} | {wcet_v/(dt*1000.0)*100:12.1f}%")
+        print("-" * 76)
+        print(f"Total Worst-Case Sum: {total_wcet:.3f} ms / {dt*1000.0:.1f} ms ({total_wcet/(dt*1000.0)*100:.1f}% utilization)\n")
 
     # --- 7. POST-RUN DIAGNOSTICS ---
     # Sampling rate calculation: 10 simulation steps per loop step at dt=0.02
