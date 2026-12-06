@@ -112,14 +112,15 @@ void printUsage(const char* argv0) {
               << "  --horizon <N>       NMPC prediction horizon (default: 10)\n"
               << "  --stiffness <val>   Joint 2 flex stiffness [Nm/rad] (default: 50000.0)\n"
               << "  --seed <uint>       RNG seed for sensor noise (default: 42)\n"
-              << "  --csv <path>        Optional CSV output path for post-run diagnostics\n";
+              << "  --csv <path>        CSV output path (default: sim_log.csv)\n"
+              << "  --no-csv            Disable CSV export\n";
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     std::string xml_arg;
-    std::string csv_path;
+    std::string csv_path = "sim_log.csv";
     double duration_sec = 15.0;
     int horizon         = 10;      // Matches main.py (NMPCController(dt=dt, horizon=10))
     double stiffness    = 50000.0; // Matches main.py (nominal stiffness)
@@ -139,6 +140,8 @@ int main(int argc, char** argv) {
             seed = static_cast<unsigned int>(std::stoul(argv[++i]));
         } else if (arg == "--csv" && i + 1 < argc) {
             csv_path = argv[++i];
+        } else if (arg == "--no-csv") {
+            csv_path.clear();
         } else if (arg == "--help" || arg == "-h") {
             printUsage(argv[0]);
             return 0;
@@ -170,8 +173,9 @@ int main(int argc, char** argv) {
     constexpr int physics_substeps = 100;
 
     const int spring_joint_id = mj_name2id(model, mjOBJ_JOINT, "joint2_flex");
-    if (spring_joint_id < 0) {
-        std::cerr << "Error: joint 'joint2_flex' not found in model.\n";
+    const int ee_site_id      = mj_name2id(model, mjOBJ_SITE, "end_effector");
+    if (spring_joint_id < 0 || ee_site_id < 0) {
+        std::cerr << "Error: required joint 'joint2_flex' or site 'end_effector' not found in model.\n";
         mj_deleteData(data);
         mj_deleteModel(model);
         return 1;
@@ -201,6 +205,15 @@ int main(int argc, char** argv) {
 
     // Pre-allocate logging buffers so the RT loop performs zero heap allocations
     std::vector<double> time_history;
+    std::vector<Eigen::Vector3d> ee_ref_history;
+    std::vector<Eigen::Vector3d> ee_act_history;
+    std::vector<Eigen::Vector4d> q_ref_history;
+    std::vector<Eigen::Vector4d> q_true_history;
+    std::vector<Eigen::Vector4d> q_est_history;
+    std::vector<Eigen::Vector4d> dq_true_history;
+    std::vector<Eigen::Vector4d> dq_est_history;
+    std::vector<double>          q_flex_history;
+    std::vector<Eigen::Vector4d> applied_torque_history;
     std::vector<Eigen::Vector4d> acc_history;
     std::vector<Eigen::Vector4d> torque_history;
     std::vector<Eigen::Vector4d> torque_command;
@@ -212,6 +225,15 @@ int main(int argc, char** argv) {
     std::vector<double> t_diag_ms;
 
     time_history.reserve(total_steps);
+    ee_ref_history.reserve(total_steps);
+    ee_act_history.reserve(total_steps);
+    q_ref_history.reserve(total_steps);
+    q_true_history.reserve(total_steps);
+    q_est_history.reserve(total_steps);
+    dq_true_history.reserve(total_steps);
+    dq_est_history.reserve(total_steps);
+    q_flex_history.reserve(total_steps);
+    applied_torque_history.reserve(total_steps);
     acc_history.reserve(total_steps);
     torque_history.reserve(total_steps);
     torque_command.reserve(total_steps);
@@ -249,11 +271,21 @@ int main(int argc, char** argv) {
         model->jnt_stiffness[spring_joint_id] = stiffness;
 
         // --- 1. SENSOR (Hardware Reality with Noise) ---
+        Eigen::Vector4d q_true;
+        Eigen::Vector4d dq_true;
         UnscentedKalmanFilter::Vec8 z_meas;
         for (int j = 0; j < 4; ++j) {
-            z_meas(j)     = data->sensordata[j]     + noise_pos(rng);
-            z_meas(j + 4) = data->sensordata[j + 4] + noise_vel(rng);
+            q_true(j)     = data->sensordata[j];
+            dq_true(j)    = data->sensordata[j + 4];
+            z_meas(j)     = q_true(j)  + noise_pos(rng);
+            z_meas(j + 4) = dq_true(j) + noise_vel(rng);
         }
+        const double q_flex_curr = data->qpos[2];
+        const Eigen::Vector3d ee_actual(
+            data->site_xpos[3 * ee_site_id + 0],
+            data->site_xpos[3 * ee_site_id + 1],
+            data->site_xpos[3 * ee_site_id + 2]
+        );
 
         // --- 2. STATE ESTIMATION (UKF Pipeline) ---
         auto t0 = Clock::now();
@@ -329,6 +361,15 @@ int main(int argc, char** argv) {
         t_diag_ms.push_back(Ms(t1 - t0).count());
 
         time_history.push_back(sim_time);
+        ee_ref_history.push_back(dynamic_target_pos);
+        ee_act_history.push_back(ee_actual);
+        q_ref_history.push_back(q_ref_joints);
+        q_true_history.push_back(q_true);
+        q_est_history.push_back(q_est);
+        dq_true_history.push_back(dq_true);
+        dq_est_history.push_back(dq_est);
+        q_flex_history.push_back(q_flex_curr);
+        applied_torque_history.push_back(applied_torque);
         acc_history.push_back(current_acc_residual);
         torque_history.push_back(current_torque_residual);
         torque_command.push_back(optimal_acc);
@@ -383,9 +424,51 @@ int main(int argc, char** argv) {
                   << "% utilization)\n";
     }
 
-    // --- 4. POST-RUN FAULT ISOLATION SUMMARY (matching diagnostics.py) ---
+    // --- 4. CONTROL & TRACKING PERFORMANCE SUMMARY ---
     const double sample_rate = 1.0 / dt;
     const std::size_t warmup_samples = static_cast<std::size_t>(3.0 / dt);
+    if (!ee_act_history.empty()) {
+        const std::size_t start = (ee_act_history.size() > warmup_samples) ? warmup_samples : 0;
+        const std::size_t count = ee_act_history.size() - start;
+
+        double sum_ee_err    = 0.0;
+        double sum_ee_err_sq = 0.0;
+        double max_ee_err    = 0.0;
+        double sum_ukf_q_sq  = 0.0;
+        double sum_ukf_dq_sq = 0.0;
+        double max_torque    = 0.0;
+        double max_flex_rad  = 0.0;
+
+        for (std::size_t i = start; i < ee_act_history.size(); ++i) {
+            const double ee_err = (ee_act_history[i] - ee_ref_history[i]).norm();
+            sum_ee_err    += ee_err;
+            sum_ee_err_sq += ee_err * ee_err;
+            max_ee_err     = std::max(max_ee_err, ee_err);
+
+            sum_ukf_q_sq  += (q_est_history[i]  - q_true_history[i]).squaredNorm();
+            sum_ukf_dq_sq += (dq_est_history[i] - dq_true_history[i]).squaredNorm();
+            max_torque     = std::max(max_torque, applied_torque_history[i].cwiseAbs().maxCoeff());
+            max_flex_rad   = std::max(max_flex_rad, std::abs(q_flex_history[i]));
+        }
+
+        const double mean_ee_mm  = (sum_ee_err / static_cast<double>(count)) * 1000.0;
+        const double rmse_ee_mm  = std::sqrt(sum_ee_err_sq / static_cast<double>(count)) * 1000.0;
+        const double max_ee_mm   = max_ee_err * 1000.0;
+        const double ukf_q_mrad  = std::sqrt(sum_ukf_q_sq  / static_cast<double>(count * 4)) * 1000.0;
+        const double ukf_dq_rmse = std::sqrt(sum_ukf_dq_sq / static_cast<double>(count * 4));
+
+        std::cout << "\n=== NMPC CONTROL & TRACKING PERFORMANCE (steady-state t >= "
+                  << std::fixed << std::setprecision(1) << (start * dt) << " s) ===\n";
+        std::cout << "  EE Tracking Mean Error : " << std::setprecision(2) << mean_ee_mm << " mm\n"
+                  << "  EE Tracking RMSE       : " << rmse_ee_mm << " mm\n"
+                  << "  EE Tracking Max Error  : " << max_ee_mm  << " mm\n"
+                  << "  UKF Position RMSE      : " << std::setprecision(3) << ukf_q_mrad  << " mrad\n"
+                  << "  UKF Velocity RMSE      : " << ukf_dq_rmse << " rad/s\n"
+                  << "  Peak Applied Torque    : " << std::setprecision(2) << max_torque  << " Nm (limit: 500 Nm)\n"
+                  << "  Peak J2 Flex Deflect.  : " << std::setprecision(3) << (max_flex_rad * 1000.0) << " mrad\n";
+    }
+
+    // --- 5. POST-RUN FAULT ISOLATION SUMMARY (matching diagnostics.py) ---
     if (acc_history.size() > warmup_samples + 100) {
         std::array<double, 4> acc_mags{};
         std::array<double, 4> torque_mags{};
@@ -417,24 +500,45 @@ int main(int argc, char** argv) {
                   << "Algorithm via Torque        -> Flagged: " << joint_names[root_torque_idx] << "\n";
     }
 
-    // --- 5. OPTIONAL CSV EXPORT FOR PYTHON DIAGNOSTICS ---
+    // --- 6. CSV EXPORT FOR CONTROL & DIAGNOSTIC PLOTTING ---
     if (!csv_path.empty()) {
         std::ofstream ofs(csv_path);
         if (ofs) {
             ofs << "time,"
+                << "ee_ref_x,ee_ref_y,ee_ref_z,"
+                << "ee_act_x,ee_act_y,ee_act_z,ee_err_norm,"
+                << "q_ref_0,q_ref_1,q_ref_2,q_ref_3,"
+                << "q_true_0,q_true_1,q_true_2,q_true_3,"
+                << "q_est_0,q_est_1,q_est_2,q_est_3,"
+                << "dq_true_0,dq_true_1,dq_true_2,dq_true_3,"
+                << "dq_est_0,dq_est_1,dq_est_2,dq_est_3,"
+                << "q_flex,"
+                << "acc_cmd_0,acc_cmd_1,acc_cmd_2,acc_cmd_3,"
+                << "torque_cmd_0,torque_cmd_1,torque_cmd_2,torque_cmd_3,"
                 << "acc_res_0,acc_res_1,acc_res_2,acc_res_3,"
                 << "torque_res_0,torque_res_1,torque_res_2,torque_res_3,"
-                << "acc_cmd_0,acc_cmd_1,acc_cmd_2,acc_cmd_3,"
                 << "M_inv_11,M_inv_21\n";
             ofs << std::fixed << std::setprecision(8);
             for (std::size_t i = 0; i < time_history.size(); ++i) {
+                const double ee_err = (ee_act_history[i] - ee_ref_history[i]).norm();
                 ofs << time_history[i];
+                for (int j = 0; j < 3; ++j) ofs << ',' << ee_ref_history[i](j);
+                for (int j = 0; j < 3; ++j) ofs << ',' << ee_act_history[i](j);
+                ofs << ',' << ee_err;
+                for (int j = 0; j < 4; ++j) ofs << ',' << q_ref_history[i](j);
+                for (int j = 0; j < 4; ++j) ofs << ',' << q_true_history[i](j);
+                for (int j = 0; j < 4; ++j) ofs << ',' << q_est_history[i](j);
+                for (int j = 0; j < 4; ++j) ofs << ',' << dq_true_history[i](j);
+                for (int j = 0; j < 4; ++j) ofs << ',' << dq_est_history[i](j);
+                ofs << ',' << q_flex_history[i];
+                for (int j = 0; j < 4; ++j) ofs << ',' << torque_command[i](j);
+                for (int j = 0; j < 4; ++j) ofs << ',' << applied_torque_history[i](j);
                 for (int j = 0; j < 4; ++j) ofs << ',' << acc_history[i](j);
                 for (int j = 0; j < 4; ++j) ofs << ',' << torque_history[i](j);
-                for (int j = 0; j < 4; ++j) ofs << ',' << torque_command[i](j);
                 ofs << ',' << M_inv_history[i](0) << ',' << M_inv_history[i](1) << '\n';
             }
-            std::cout << "\nSaved diagnostic log to: " << csv_path << "\n";
+            std::cout << "\nSaved control & diagnostic log to: "
+                      << std::filesystem::absolute(csv_path).string() << "\n";
         } else {
             std::cerr << "Warning: failed to open CSV output path '" << csv_path << "'.\n";
         }
