@@ -35,15 +35,22 @@ add_executable(test_kinematics
 )
 target_link_libraries(test_kinematics PRIVATE Eigen3::Eigen osqpstatic)
 
+# --- Threading (pthreads on Linux, Win32 threads on Windows) ---
+find_package(Threads REQUIRED)
+
 # --- MuJoCo C SDK ---
-set(MUJOCO_DIR "D:/MuJoCo" CACHE PATH "Path to MuJoCo C SDK root (containing include/, lib/, bin/)")
+if(WIN32)
+    set(MUJOCO_DIR "D:/MuJoCo" CACHE PATH "Path to MuJoCo C SDK root (containing include/, lib/, bin/)")
+else()
+    set(MUJOCO_DIR "$ENV{HOME}/mujoco" CACHE PATH "Path to MuJoCo C SDK root (containing include/, lib/)")
+endif()
 find_path(MUJOCO_INCLUDE_DIR
     NAMES mujoco/mujoco.h
-    HINTS "${MUJOCO_DIR}/include" "$ENV{MUJOCO_DIR}/include"
+    HINTS "${MUJOCO_DIR}/include" "$ENV{MUJOCO_DIR}/include" "/usr/local/include"
 )
 find_library(MUJOCO_LIBRARY
     NAMES mujoco
-    HINTS "${MUJOCO_DIR}/lib" "$ENV{MUJOCO_DIR}/lib"
+    HINTS "${MUJOCO_DIR}/lib" "$ENV{MUJOCO_DIR}/lib" "/usr/local/lib"
 )
 
 if(MUJOCO_INCLUDE_DIR AND MUJOCO_LIBRARY)
@@ -56,13 +63,27 @@ if(MUJOCO_INCLUDE_DIR AND MUJOCO_LIBRARY)
     target_include_directories(arm_rt_sim PRIVATE "${MUJOCO_INCLUDE_DIR}")
     target_link_libraries(arm_rt_sim PRIVATE Eigen3::Eigen osqpstatic "${MUJOCO_LIBRARY}")
 
+    add_executable(arm_rt_sched
+        src/rt_scheduler_main.cpp
+        src/kinematics.cpp
+        src/filter.cpp
+        src/nmpc_controller.cpp
+    )
+    target_include_directories(arm_rt_sched PRIVATE "${MUJOCO_INCLUDE_DIR}")
+    target_link_libraries(arm_rt_sched PRIVATE Eigen3::Eigen osqpstatic "${MUJOCO_LIBRARY}" Threads::Threads)
+    if(WIN32)
+        target_link_libraries(arm_rt_sched PRIVATE winmm)
+    endif()
+
     if(WIN32 AND EXISTS "${MUJOCO_DIR}/bin/mujoco.dll")
-        add_custom_command(TARGET arm_rt_sim POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${MUJOCO_DIR}/bin/mujoco.dll"
-                "$<TARGET_FILE_DIR:arm_rt_sim>/mujoco.dll"
-        )
+        foreach(tgt arm_rt_sim arm_rt_sched)
+            add_custom_command(TARGET ${tgt} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${MUJOCO_DIR}/bin/mujoco.dll"
+                    "$<TARGET_FILE_DIR:${tgt}>/mujoco.dll"
+            )
+        endforeach()
     endif()
 else()
-    message(WARNING "MuJoCo SDK not found (set -DMUJOCO_DIR=...). Skipping arm_rt_sim target.")
+    message(WARNING "MuJoCo SDK not found (set -DMUJOCO_DIR=...). Skipping arm_rt_sim and arm_rt_sched targets.")
 endif()

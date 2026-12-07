@@ -9,9 +9,10 @@
 static_assert(std::is_same_v<OSQPFloat, double>,
               "NMPCController assumes double-precision OSQP (OSQPFloat == double)");
 
-NMPCController::NMPCController(double dt, int horizon)
+NMPCController::NMPCController(double dt, int horizon, int max_iter)
     : dt_(dt),
       N_(horizon),
+      max_iter_(max_iter),
       n_vars_(8 * (horizon + 1) + 4 * horizon),
       n_constraints_(8 + 8 * horizon + 4 * horizon),
       A_(n_constraints_, n_vars_),
@@ -188,7 +189,7 @@ void NMPCController::initSolver() {
     settings.scaling           = 0;
     settings.eps_abs           = 1e-3;
     settings.eps_rel           = 1e-3;
-    settings.max_iter          = 400;
+    settings.max_iter          = static_cast<OSQPInt>(max_iter_);
     settings.check_termination = 5;
 
     OSQPInt exitflag = osqp_setup(
@@ -356,6 +357,7 @@ Eigen::Vector4d NMPCController::solve(
     osqp_solve(solver_);
 
     const OSQPInt status = solver_->info->status_val;
+    last_iter_ = static_cast<int>(solver_->info->iter);
     if (status == OSQP_SOLVED || status == OSQP_SOLVED_INACCURATE) {
         const OSQPFloat* const z_sol = solver_->solution->x;
 
@@ -365,11 +367,13 @@ Eigen::Vector4d NMPCController::solve(
         std::memcpy(prev_y_.data(), solver_->solution->y, static_cast<std::size_t>(n_constraints_) * sizeof(OSQPFloat));
 
         has_warm_start_ = true;
+        last_solved_    = true;
         return prev_U_.col(0);
     }
 
     // Reset solver state on failure so corrupted iterates don't poison the next tick
     osqp_cold_start(solver_);
     has_warm_start_ = false;
+    last_solved_    = false;
     return computeFallbackPD(q_curr, dq_curr);
 }

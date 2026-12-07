@@ -7,7 +7,7 @@
 
 class NMPCController {
 public:
-    explicit NMPCController(double dt = 0.02, int horizon = 20);
+    explicit NMPCController(double dt = 0.02, int horizon = 20, int max_iter = 400);
     ~NMPCController();
     NMPCController(const NMPCController&) = delete;
     NMPCController& operator=(const NMPCController&) = delete;
@@ -18,6 +18,9 @@ public:
         const Eigen::Vector3d& target_pos,
         double kstiff_est = 50000.0
     );
+
+    int lastSolveIterations() const { return last_iter_; }
+    bool lastSolveSucceeded() const { return last_solved_; }
 
 private:
     OSQPSolver* solver_ = nullptr;
@@ -39,8 +42,11 @@ private:
 
     double dt_;
     int N_;
+    int max_iter_;
     int n_vars_;        // 8*(N+1) + 4*N
     int n_constraints_; // 8 + 8*N + 4*N
+    int last_iter_    = 0;
+    bool last_solved_ = false;
 
     KinematicsEngine kin_;
 
