@@ -932,20 +932,20 @@ int main(int argc, char** argv) {
         if (ofs) {
             if (!exists) {
                 ofs << "pin_mode,horizon,max_iter,stress_threads,stress_shared,inject_delay_ms,"
-                    << "t1_jit_p99_ms,t1_wcet_ms,t1_wcrt_ms,t1_misses,"
-                    << "t2_jit_p99_ms,t2_wcet_ms,t2_wcrt_ms,t2_misses,"
+                    << "t1_jobs,t1_jit_p99_ms,t1_wcet_ms,t1_wcrt_ms,t1_misses,"
+                    << "t2_jobs,t2_jit_p99_ms,t2_exec_mean_ms,t2_wcet_ms,t2_wcrt_ms,t2_misses,"
                     << "t3_wcet_ms,t3_wcrt_ms,t3_misses,"
-                    << "e2e_mean_ms,e2e_p99_ms,e2e_max_ms,cmd_age_max_ms,"
-                    << "ee_rmse_mm,ee_max_mm,ukf_q_mrad,fault_snr_db,online_isol_pct\n";
+                    << "e2e_mean_ms,e2e_p99_ms,e2e_max_ms,cmd_age_max_ms,t1_stale_ticks,"
+                    << "ee_rmse_mm,ee_max_mm,max_torque_nm,ukf_q_mrad,fault_snr_db,online_isol_pct\n";
             }
             ofs << std::fixed << std::setprecision(4)
                 << pin_mode << ',' << horizon << ',' << max_iter << ','
                 << stress_threads << ',' << (stress_shared ? 1 : 0) << ',' << inject_delay_ms << ','
-                << j1.p99_ms << ',' << e1.max_ms << ',' << r1.max_ms << ',' << prof_t1.deadlineMisses() << ','
-                << j2.p99_ms << ',' << e2.max_ms << ',' << r2.max_ms << ',' << prof_t2.deadlineMisses() << ','
+                << prof_t1.jobCount() << ',' << j1.p99_ms << ',' << e1.max_ms << ',' << r1.max_ms << ',' << prof_t1.deadlineMisses() << ','
+                << prof_t2.jobCount() << ',' << j2.p99_ms << ',' << e2.mean_ms << ',' << e2.max_ms << ',' << r2.max_ms << ',' << prof_t2.deadlineMisses() << ','
                 << e3.max_ms << ',' << r3.max_ms << ',' << prof_t3.deadlineMisses() << ','
-                << e2e_stats.mean_ms << ',' << e2e_stats.p99_ms << ',' << e2e_stats.max_ms << ',' << age_stats.max_ms << ','
-                << rmse_ee_mm << ',' << max_ee_mm << ',' << ukf_q_mrad << ',' << fault_snr_db << ',' << online_isol_pct << '\n';
+                << e2e_stats.mean_ms << ',' << e2e_stats.p99_ms << ',' << e2e_stats.max_ms << ',' << age_stats.max_ms << ',' << t1_stale_ticks.load() << ','
+                << rmse_ee_mm << ',' << max_ee_mm << ',' << max_torque << ',' << ukf_q_mrad << ',' << fault_snr_db << ',' << online_isol_pct << '\n';
         }
     }
 
