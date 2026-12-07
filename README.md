@@ -21,6 +21,7 @@ Built to investigate the boundary between **control theory and computational pla
             ├── kinematics.{hpp,cpp} # Analytical FK & geometric Jacobian
             ├── filter.{hpp,cpp}     # Zero-allocation 8-state Unscented Kalman Filter (UKF)
             ├── nmpc_controller.{hpp,cpp} # Persistent warm-started SQP/OSQP NMPC (<0.2 ms WCET)
+            ├── diagnostics.{hpp,cpp}# Online M(q) torque residuals & Hann-windowed spectral fault isolation
             ├── main.cpp             # Single-rate 50 Hz cyclic-executive baseline (arm_rt_sim)
             ├── rt_platform.hpp      # Cross-platform RT primitives (Linux SCHED_FIFO/mlockall/clock_nanosleep & Win32)
             ├── lockfree_buffer.hpp  # Wait-free SeqLockBuffer & cache-line-padded SpscRingBuffer

@@ -1,3 +1,4 @@
+#include "diagnostics.hpp"
 #include "filter.hpp"
 #include "kinematics.hpp"
 #include "lockfree_buffer.hpp"
@@ -79,39 +80,6 @@ struct DiagnosticSample {
     double M_inv_11   = 0.0;
     double M_inv_21   = 0.0;
 };
-
-// Single-frequency Hann-windowed DFT amplitude on a ring/vector window
-double computeToneAmplitudeArray(const std::vector<std::array<double, 4>>& signal,
-                                 std::size_t start_idx,
-                                 std::size_t count,
-                                 int channel,
-                                 double sample_rate,
-                                 double target_freq_hz) {
-    if (count < 8 || start_idx + count > signal.size()) {
-        return 0.0;
-    }
-    double mean_val = 0.0;
-    for (std::size_t n = 0; n < count; ++n) {
-        mean_val += signal[start_idx + n][channel];
-    }
-    mean_val /= static_cast<double>(count);
-
-    double re = 0.0;
-    double im = 0.0;
-    double win_sum = 0.0;
-    const double omega   = 2.0 * PI * target_freq_hz / sample_rate;
-    const double inv_nm1 = 1.0 / static_cast<double>(count - 1);
-
-    for (std::size_t n = 0; n < count; ++n) {
-        const double w = 0.5 * (1.0 - std::cos(2.0 * PI * static_cast<double>(n) * inv_nm1));
-        const double x = (signal[start_idx + n][channel] - mean_val) * w;
-        const double angle = omega * static_cast<double>(n);
-        re += x * std::cos(angle);
-        im -= x * std::sin(angle);
-        win_sum += w;
-    }
-    return 2.0 * std::hypot(re, im) / win_sum;
-}
 
 void busySpinMs(double delay_ms) {
     if (delay_ms <= 0.0) {
@@ -257,7 +225,6 @@ int main(int argc, char** argv) {
     constexpr double joint_2_offset  = 0.8;
     constexpr double fault_frequency = 6.0;
     constexpr double fault_amplitude = 1.8;
-    constexpr std::array<int, 4> actuated_indices = {0, 1, 3, 4};
     const std::array<const char*, 4> joint_names = {
         "Joint 1 (Base)", "Joint 2 (Shoulder)", "Joint 3 (Elbow)", "Joint 4 (Wrist)"
     };
@@ -318,8 +285,8 @@ int main(int argc, char** argv) {
     std::atomic<std::uint64_t> t1_stale_ticks{0};
 
     // Pre-allocated online diagnostics history (owned by T3)
-    std::vector<std::array<double, 4>> diag_acc_res_500hz;
-    std::vector<std::array<double, 4>> diag_torque_res_500hz;
+    std::vector<Eigen::Vector4d> diag_acc_res_500hz;
+    std::vector<Eigen::Vector4d> diag_torque_res_500hz;
     diag_acc_res_500hz.reserve(total_t1_steps + 64);
     diag_torque_res_500hz.reserve(total_t1_steps + 64);
     std::uint64_t t3_steady_checks   = 0;
@@ -330,6 +297,7 @@ int main(int argc, char** argv) {
     NMPCController nmpc(dt_nmpc, horizon, max_iter);
     KinematicsEngine kin_t1;
     KinematicsEngine kin_t2;
+    FaultDiagnostics diag_t1(model->nv);
 
     {
         Eigen::Vector4d q0, dq0;
@@ -507,27 +475,18 @@ int main(int argc, char** argv) {
                 last_sim_t = sample.sim_time_s;
                 const Eigen::Map<const Eigen::Matrix4d> M_arm(sample.M_arm);
                 const Eigen::Map<const Eigen::Vector4d> acc_res(sample.acc_res);
-                const Eigen::Vector4d tau_res = M_arm * acc_res;
+                const Eigen::Vector4d tau_res = FaultDiagnostics::projectToTorqueResidual(M_arm, acc_res);
 
-                diag_acc_res_500hz.push_back({
-                    sample.acc_res[0], sample.acc_res[1], sample.acc_res[2], sample.acc_res[3]
-                });
-                diag_torque_res_500hz.push_back({
-                    tau_res(0), tau_res(1), tau_res(2), tau_res(3)
-                });
+                diag_acc_res_500hz.push_back(acc_res);
+                diag_torque_res_500hz.push_back(tau_res);
             }
 
             // Online sliding-window 6.0 Hz fault isolation once past 3 s warm-up
             if (diag_torque_res_500hz.size() >= dft_window && last_sim_t >= 3.0) {
                 const std::size_t win_start = diag_torque_res_500hz.size() - dft_window;
                 std::array<double, 4> mags{};
-                for (int j = 0; j < 4; ++j) {
-                    mags[j] = computeToneAmplitudeArray(
-                        diag_torque_res_500hz, win_start, dft_window, j, 1.0 / dt_fast, fault_frequency
-                    );
-                }
-                const int flagged = static_cast<int>(
-                    std::distance(mags.begin(), std::max_element(mags.begin(), mags.end()))
+                const int flagged = FaultDiagnostics::isolateFaultWindow(
+                    diag_torque_res_500hz, win_start, dft_window, 1.0 / dt_fast, fault_frequency, mags
                 );
                 ++t3_steady_checks;
                 if (flagged == 1) { // Joint 2 (Shoulder)
@@ -564,8 +523,7 @@ int main(int argc, char** argv) {
         constexpr auto period = std::chrono::milliseconds(2);
         rt::TimePoint next_release = t_epoch;
 
-        const int nv = model->nv;
-        Eigen::Matrix<mjtNum, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> M_dense(nv, nv);
+        Eigen::Vector4d acc_res;
         Eigen::Matrix4d M_arm;
 
         std::mt19937 rng(seed);
@@ -661,18 +619,7 @@ int main(int argc, char** argv) {
             }
 
             // 6. Push diagnostic sample to T3 via lock-free SPSC ring buffer
-            Eigen::Vector4d qacc_actuated;
-            for (int j = 0; j < 4; ++j) {
-                qacc_actuated(j) = data->qacc[actuated_indices[j]];
-            }
-            const Eigen::Vector4d acc_res = qacc_actuated - acc_cmd;
-
-            mj_fullM(model, M_dense.data(), data->qM);
-            for (int r = 0; r < 4; ++r) {
-                for (int c = 0; c < 4; ++c) {
-                    M_arm(r, c) = M_dense(actuated_indices[r], actuated_indices[c]);
-                }
-            }
+            diag_t1.extractInertiaAndAccResidual(model, data, acc_cmd, acc_res, M_arm);
 
             DiagnosticSample dsample{};
             dsample.sim_time_s = sim_time;
@@ -690,8 +637,8 @@ int main(int argc, char** argv) {
                                 -0.6,
                                 0.0;
                 const Eigen::Vector3d ee_ref = kin_t1.forwardKinematics(q_ref_joints);
-                const Eigen::Matrix4d M_inv = M_arm.ldlt().solve(Eigen::Matrix4d::Identity());
-                const Eigen::Vector4d tau_res = M_arm * acc_res;
+                const Eigen::Vector2d M_inv_terms = FaultDiagnostics::computeShoulderElbowInverseInertia(M_arm);
+                const Eigen::Vector4d tau_res = FaultDiagnostics::projectToTorqueResidual(M_arm, acc_res);
 
                 time_50hz.push_back(sim_time);
                 ee_ref_50hz.push_back(ee_ref);
@@ -706,7 +653,7 @@ int main(int argc, char** argv) {
                 applied_torque_50hz.push_back(applied_torque);
                 acc_res_50hz.push_back(acc_res);
                 torque_res_50hz.push_back(tau_res);
-                M_inv_50hz.emplace_back(M_inv(1, 1), M_inv(2, 1));
+                M_inv_50hz.push_back(M_inv_terms);
             }
 
             const auto t_end = rt::Clock::now();
@@ -835,19 +782,12 @@ int main(int argc, char** argv) {
     int flagged_joint    = -1;
     const std::size_t warmup_500hz = static_cast<std::size_t>(3.0 / dt_fast);
     if (diag_torque_res_500hz.size() > warmup_500hz + 200) {
-        const std::size_t cnt = diag_torque_res_500hz.size() - warmup_500hz;
-        std::array<double, 4> tmags{};
-        for (int j = 0; j < 4; ++j) {
-            tmags[j] = computeToneAmplitudeArray(
-                diag_torque_res_500hz, warmup_500hz, cnt, j, 1.0 / dt_fast, fault_frequency
-            );
-        }
-        flagged_joint = static_cast<int>(
-            std::distance(tmags.begin(), std::max_element(tmags.begin(), tmags.end()))
+        const FrequencyDiagnosticReport diag_report = FaultDiagnostics::runFrequencyDiagnostics(
+            diag_acc_res_500hz, diag_torque_res_500hz, warmup_500hz, 1.0 / dt_fast, fault_frequency
         );
-        j2_torque_mag = tmags[1];
-        double max_other = std::max({tmags[0], tmags[2], tmags[3], 1e-9});
-        fault_snr_db = 20.0 * std::log10(std::max(j2_torque_mag, 1e-9) / max_other);
+        flagged_joint = diag_report.flagged_torque_joint;
+        j2_torque_mag = diag_report.torque_mags[1];
+        fault_snr_db  = diag_report.torque_snr_db;
     }
 
     const double online_isol_pct =

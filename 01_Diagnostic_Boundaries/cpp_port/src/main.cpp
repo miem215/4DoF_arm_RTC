@@ -1,3 +1,4 @@
+#include "diagnostics.hpp"
 #include "filter.hpp"
 #include "kinematics.hpp"
 #include "nmpc_controller.hpp"
@@ -66,43 +67,6 @@ TaskStats computeStats(const std::vector<double>& samples, std::size_t skip) {
         static_cast<std::size_t>(std::ceil(0.99 * static_cast<double>(sorted.size()))) - 1
     );
     return {mean_v, sorted[p99_idx], sorted.back()};
-}
-
-// Single-frequency Hann-windowed DFT amplitude estimate (in physical units, matching sqrt(2*PSD) peak)
-double computeToneAmplitude(const std::vector<Eigen::Vector4d>& signal,
-                            std::size_t start_idx,
-                            int channel,
-                            double sample_rate,
-                            double target_freq_hz) {
-    const std::size_t N = signal.size() - start_idx;
-    if (N < 4) {
-        return 0.0;
-    }
-
-    // Remove DC mean first
-    double mean_val = 0.0;
-    for (std::size_t n = 0; n < N; ++n) {
-        mean_val += signal[start_idx + n](channel);
-    }
-    mean_val /= static_cast<double>(N);
-
-    double re = 0.0;
-    double im = 0.0;
-    double win_sum = 0.0;
-    const double omega = 2.0 * PI * target_freq_hz / sample_rate;
-    const double inv_nm1 = 1.0 / static_cast<double>(N - 1);
-
-    for (std::size_t n = 0; n < N; ++n) {
-        const double w = 0.5 * (1.0 - std::cos(2.0 * PI * static_cast<double>(n) * inv_nm1));
-        const double x = (signal[start_idx + n](channel) - mean_val) * w;
-        const double angle = omega * static_cast<double>(n);
-        re += x * std::cos(angle);
-        im -= x * std::sin(angle);
-        win_sum += w;
-    }
-
-    // Coherent gain correction for single-sided sine amplitude
-    return 2.0 * std::hypot(re, im) / win_sum;
 }
 
 void printUsage(const char* argv0) {
@@ -184,6 +148,7 @@ int main(int argc, char** argv) {
     NMPCController controller(dt, horizon);
     UnscentedKalmanFilter ukf(dt);
     KinematicsEngine kin;
+    FaultDiagnostics diagnostics(model->nv);
 
     // Diagnostic trajectory & fault injection parameters (matching main.py)
     constexpr double sweep_amplitude = 0.4; // rad
@@ -199,7 +164,6 @@ int main(int argc, char** argv) {
         "Joint 3 (Elbow)",
         "Joint 4 (Wrist)"
     };
-    constexpr std::array<int, 4> actuated_indices = {0, 1, 3, 4};
 
     const int total_steps = static_cast<int>(std::round(duration_sec / dt));
 
@@ -242,11 +206,6 @@ int main(int argc, char** argv) {
     t_nmpc_ms.reserve(total_steps);
     t_id_ms.reserve(total_steps);
     t_diag_ms.reserve(total_steps);
-
-    // Pre-allocated workspace for dense inertia matrix extraction
-    const int nv = model->nv;
-    Eigen::Matrix<mjtNum, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor> M_dense(nv, nv);
-    Eigen::Matrix4d M_arm;
 
     // Gaussian sensor noise generators matching main.py (pos std=0.003, vel std=0.01)
     std::mt19937 rng(seed);
@@ -341,22 +300,7 @@ int main(int argc, char** argv) {
 
         // --- 6. ONLINE DIAGNOSTICS (Inertia & Torque Residuals) ---
         t0 = Clock::now();
-        Eigen::Vector4d qacc_actuated;
-        for (int j = 0; j < 4; ++j) {
-            qacc_actuated(j) = data->qacc[actuated_indices[j]];
-        }
-        const Eigen::Vector4d current_acc_residual = qacc_actuated - optimal_acc;
-
-        mj_fullM(model, M_dense.data(), data->qM);
-        for (int r = 0; r < 4; ++r) {
-            for (int c = 0; c < 4; ++c) {
-                M_arm(r, c) = M_dense(actuated_indices[r], actuated_indices[c]);
-            }
-        }
-
-        // SPD Cholesky inverse of 4x4 actuated mass matrix
-        const Eigen::Matrix4d M_inv = M_arm.ldlt().solve(Eigen::Matrix4d::Identity());
-        const Eigen::Vector4d current_torque_residual = M_arm * current_acc_residual;
+        const ResidualSample diag = diagnostics.computeOnlineResiduals(model, data, optimal_acc);
         t1 = Clock::now();
         t_diag_ms.push_back(Ms(t1 - t0).count());
 
@@ -370,10 +314,10 @@ int main(int argc, char** argv) {
         dq_est_history.push_back(dq_est);
         q_flex_history.push_back(q_flex_curr);
         applied_torque_history.push_back(applied_torque);
-        acc_history.push_back(current_acc_residual);
-        torque_history.push_back(current_torque_residual);
+        acc_history.push_back(diag.acc_residual);
+        torque_history.push_back(diag.torque_residual);
         torque_command.push_back(optimal_acc);
-        M_inv_history.emplace_back(M_inv(1, 1), M_inv(2, 1));
+        M_inv_history.push_back(diag.M_inv_diag_cross);
 
         if ((step + 1) % 100 == 0) {
             std::cout << "Simulation Time: " << std::fixed << std::setprecision(2)
@@ -470,34 +414,10 @@ int main(int argc, char** argv) {
 
     // --- 5. POST-RUN FAULT ISOLATION SUMMARY (matching diagnostics.py) ---
     if (acc_history.size() > warmup_samples + 100) {
-        std::array<double, 4> acc_mags{};
-        std::array<double, 4> torque_mags{};
-        for (int j = 0; j < 4; ++j) {
-            acc_mags[j]    = computeToneAmplitude(acc_history,    warmup_samples, j, sample_rate, fault_frequency);
-            torque_mags[j] = computeToneAmplitude(torque_history, warmup_samples, j, sample_rate, fault_frequency);
-        }
-
-        const int root_acc_idx = static_cast<int>(
-            std::distance(acc_mags.begin(), std::max_element(acc_mags.begin(), acc_mags.end()))
+        const FrequencyDiagnosticReport diag_report = FaultDiagnostics::runFrequencyDiagnostics(
+            acc_history, torque_history, warmup_samples, sample_rate, fault_frequency
         );
-        const int root_torque_idx = static_cast<int>(
-            std::distance(torque_mags.begin(), std::max_element(torque_mags.begin(), torque_mags.end()))
-        );
-
-        std::cout << "\n[DIAGNOSTIC REPORT @ " << std::fixed << std::setprecision(1)
-                  << fault_frequency << " Hz: ACCELERATION vs. TORQUE]\n";
-        std::cout << std::left << std::setw(20) << "Joint"
-                  << " | " << std::setw(25) << "Accel Ripple (rad/s^2)"
-                  << " | " << std::setw(20) << "Torque Ripple (Nm)" << "\n";
-        std::cout << std::string(70, '-') << "\n";
-        for (int j = 0; j < 4; ++j) {
-            std::cout << std::left << std::setw(20) << joint_names[j]
-                      << " | " << std::fixed << std::setprecision(6) << std::setw(25) << acc_mags[j]
-                      << " | " << std::setw(20) << torque_mags[j] << "\n";
-        }
-        std::cout << "\n[ISOLATION RESULTS]\n"
-                  << "Algorithm via Acceleration  -> Flagged: " << joint_names[root_acc_idx] << "\n"
-                  << "Algorithm via Torque        -> Flagged: " << joint_names[root_torque_idx] << "\n";
+        FaultDiagnostics::printDiagnosticReport(diag_report, fault_frequency, joint_names);
     }
 
     // --- 6. CSV EXPORT FOR CONTROL & DIAGNOSTIC PLOTTING ---

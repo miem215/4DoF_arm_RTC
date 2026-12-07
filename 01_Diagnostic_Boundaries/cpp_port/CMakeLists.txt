@@ -59,6 +59,7 @@ if(MUJOCO_INCLUDE_DIR AND MUJOCO_LIBRARY)
         src/kinematics.cpp
         src/filter.cpp
         src/nmpc_controller.cpp
+        src/diagnostics.cpp
     )
     target_include_directories(arm_rt_sim PRIVATE "${MUJOCO_INCLUDE_DIR}")
     target_link_libraries(arm_rt_sim PRIVATE Eigen3::Eigen osqpstatic "${MUJOCO_LIBRARY}")
@@ -68,6 +69,7 @@ if(MUJOCO_INCLUDE_DIR AND MUJOCO_LIBRARY)
         src/kinematics.cpp
         src/filter.cpp
         src/nmpc_controller.cpp
+        src/diagnostics.cpp
     )
     target_include_directories(arm_rt_sched PRIVATE "${MUJOCO_INCLUDE_DIR}")
     target_link_libraries(arm_rt_sched PRIVATE Eigen3::Eigen osqpstatic "${MUJOCO_LIBRARY}" Threads::Threads)
