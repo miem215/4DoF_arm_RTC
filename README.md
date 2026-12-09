@@ -35,6 +35,8 @@ Built to investigate the boundary between **control theory and real-time control
 
 ### 0. System Plant & Controller
 
+![System Plant & Multi-Rate Cascaded Control Architecture](01_Diagnostic_Boundaries/figure/system_block_diagram.png)
+
 #### Physical Plant (`3DoFarm.xml`, MuJoCo `5 kHz` Physics)
 - **4-DoF Compliant Manipulator (`4.2 m` reach):** A `0.2 m` base plus four `1.0 m` links driven by four torque-limited hinge actuators (`±500 Nm`): Base yaw (`joint1`, Z-axis) and three coplanar pitch joints — Shoulder (`joint2`), Elbow (`joint3`), and Wrist (`joint4`, Y-axis).
 - **Unmodeled Gearbox Compliance:** Between the Joint 2 motor rotor (`0.5 kg`) and the shoulder link sits a passive elastic flexure (`joint2_flex`, nominal stiffness `50,000 Nm/rad`, damping `10 N·m·s/rad`), introducing real-world plant–model mismatch against the rigid-body controller.
