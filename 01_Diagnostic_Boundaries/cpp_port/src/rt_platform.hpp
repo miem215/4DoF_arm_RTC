@@ -178,9 +178,20 @@ public:
     PeriodicSleeper(const PeriodicSleeper&) = delete;
     PeriodicSleeper& operator=(const PeriodicSleeper&) = delete;
 
-    void sleepUntil(TimePoint target) const {
+    void sleepUntil(TimePoint target, bool spin_wait = false) const {
         const auto now = Clock::now();
         if (target <= now) {
+            return;
+        }
+        if (spin_wait) {
+            // Hybrid sleep+spin: sleep coarsely if > 2 ms remain, then busy-spin to exact target
+            constexpr auto spin_margin = std::chrono::microseconds(1500);
+            if (target - now > std::chrono::microseconds(2000)) {
+                sleepUntil(target - spin_margin, false);
+            }
+            while (Clock::now() < target) {
+                // Busy-spin for sub-millisecond release precision
+            }
             return;
         }
 #ifdef __linux__

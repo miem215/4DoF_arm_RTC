@@ -20,8 +20,10 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <numeric>
 #include <random>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -95,6 +97,10 @@ void printUsage(const char* argv0) {
     std::cout << "Usage: " << argv0 << " [options]\n"
               << "  --xml <path>             Path to 3DoFarm.xml (auto-detected by default)\n"
               << "  --duration <sec>         Wall-clock run duration in seconds (default: 10.0)\n"
+              << "  --t1-ms <ms>             T1 fast servo+UKF+ID period in ms (default: 2.0 = 500 Hz)\n"
+              << "  --t2-ms <ms>             T2 outer NMPC period in ms (default: 20.0 = 50 Hz)\n"
+              << "  --t3-ms <ms>             T3 diagnostics period in ms (default: 100.0 = 10 Hz)\n"
+              << "  --spin-wait              Use hybrid sleep+spin timers for sub-ms precision\n"
               << "  --horizon <N>            NMPC prediction horizon (default: 10)\n"
               << "  --max-iter <K>           OSQP max iterations (default: 400)\n"
               << "  --stiffness <val>        Joint 2 flex stiffness [Nm/rad] (default: 50000.0)\n"
@@ -108,6 +114,19 @@ void printUsage(const char* argv0) {
               << "  --summary-csv <path>     Append one summary metrics row for batch sweeps\n";
 }
 
+std::string formatTaskLabel(const char* prefix, double period_ms) {
+    const double hz = 1000.0 / period_ms;
+    std::ostringstream oss;
+    oss << prefix << " (";
+    if (std::abs(hz - std::round(hz)) < 1e-3) {
+        oss << static_cast<long long>(std::round(hz));
+    } else {
+        oss << std::fixed << std::setprecision(1) << hz;
+    }
+    oss << "Hz)";
+    return oss.str();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -117,6 +136,10 @@ int main(int argc, char** argv) {
     std::string csv_control;
     std::string summary_csv;
     double duration_sec     = 10.0;
+    double t1_ms            = 2.0;
+    double t2_ms            = 20.0;
+    double t3_ms            = 100.0;
+    bool spin_wait          = false;
     int horizon             = 10;
     int max_iter            = 400;
     double stiffness        = 50000.0;
@@ -131,6 +154,14 @@ int main(int argc, char** argv) {
             xml_arg = argv[++i];
         } else if (arg == "--duration" && i + 1 < argc) {
             duration_sec = std::stod(argv[++i]);
+        } else if (arg == "--t1-ms" && i + 1 < argc) {
+            t1_ms = std::stod(argv[++i]);
+        } else if (arg == "--t2-ms" && i + 1 < argc) {
+            t2_ms = std::stod(argv[++i]);
+        } else if (arg == "--t3-ms" && i + 1 < argc) {
+            t3_ms = std::stod(argv[++i]);
+        } else if (arg == "--spin-wait") {
+            spin_wait = true;
         } else if (arg == "--horizon" && i + 1 < argc) {
             horizon = std::stoi(argv[++i]);
         } else if (arg == "--max-iter" && i + 1 < argc) {
@@ -157,6 +188,16 @@ int main(int argc, char** argv) {
             printUsage(argv[0]);
             return 0;
         }
+    }
+
+    if (t1_ms <= 0.0 || t2_ms <= 0.0 || t3_ms <= 0.0) {
+        std::cerr << "Error: --t1-ms, --t2-ms, and --t3-ms must all be positive.\n";
+        return 1;
+    }
+    if (!(t1_ms <= t2_ms && t2_ms <= t3_ms)) {
+        std::cerr << "Error: Rate-Monotonic Scheduling requires T1 <= T2 <= T3 "
+                  << "(got T1=" << t1_ms << " ms, T2=" << t2_ms << " ms, T3=" << t3_ms << " ms).\n";
+        return 1;
     }
 
     // --- 1. Process-level RT Guard & Core Assignment ---
@@ -209,13 +250,24 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Multi-rate periods (Rate-Monotonic: T1 < T2 < T3)
-    constexpr double dt_fast     = 0.002; // T1: 500 Hz (2.0 ms)
-    constexpr double dt_nmpc     = 0.020; // T2:  50 Hz (20.0 ms)
-    constexpr double dt_diag     = 0.100; // T3:  10 Hz (100.0 ms)
-    constexpr double dt_physics  = 0.0002; // 5 kHz physics integration
-    constexpr int physics_substeps = 10;   // 10 * 0.2 ms = 2.0 ms per T1 tick
-    constexpr int decimate_50hz    = 10;   // Every 10th T1 tick = 50 Hz control log
+    // Multi-rate periods (Rate-Monotonic: T1 <= T2 <= T3)
+    const double dt_fast = t1_ms * 1e-3;
+    const double dt_nmpc = t2_ms * 1e-3;
+    const double dt_diag = t3_ms * 1e-3;
+    const auto period_t1 = std::chrono::duration_cast<rt::Ns>(rt::Ms(t1_ms));
+    const auto period_t2 = std::chrono::duration_cast<rt::Ns>(rt::Ms(t2_ms));
+    const auto period_t3 = std::chrono::duration_cast<rt::Ns>(rt::Ms(t3_ms));
+
+    // Keep MuJoCo physics timestep <= 0.2 ms while dividing dt_fast evenly
+    const int physics_substeps = std::max(1, static_cast<int>(std::ceil(dt_fast / 0.0002 - 1e-9)));
+    const double dt_physics    = dt_fast / static_cast<double>(physics_substeps);
+    const std::size_t decimate_50hz = std::max<std::size_t>(
+        1, static_cast<std::size_t>(std::round(0.02 / dt_fast))
+    );
+    const std::uint64_t stale_tick_limit = std::max<std::uint64_t>(
+        2, static_cast<std::uint64_t>(std::ceil(1.2 * t2_ms / t1_ms))
+    );
+    const double stale_threshold_ms = static_cast<double>(stale_tick_limit) * t1_ms;
 
     model->opt.timestep = dt_physics;
     model->jnt_stiffness[spring_joint_id] = stiffness;
@@ -236,11 +288,12 @@ int main(int argc, char** argv) {
     // --- 3. Lock-Free IPC & Profilers ---
     rt::SeqLockBuffer<StateSnapshot> state_buf;
     rt::SeqLockBuffer<ControlCommand> cmd_buf;
-    rt::SpscRingBuffer<DiagnosticSample, 1024> diag_ring;
+    auto diag_ring_ptr = std::make_unique<rt::SpscRingBuffer<DiagnosticSample, 4096>>();
+    auto& diag_ring = *diag_ring_ptr;
 
-    rt::TaskProfiler prof_t1("T1: Servo+UKF+ID (500Hz)", dt_fast * 1000.0, total_t1_steps + 16);
-    rt::TaskProfiler prof_t2("T2: NMPC/OSQP    (50Hz) ", dt_nmpc * 1000.0, expected_t2);
-    rt::TaskProfiler prof_t3("T3: Diagnostics  (10Hz) ", dt_diag * 1000.0, expected_t3);
+    rt::TaskProfiler prof_t1(formatTaskLabel("T1: Servo+UKF+ID", t1_ms), t1_ms, total_t1_steps + 16);
+    rt::TaskProfiler prof_t2(formatTaskLabel("T2: NMPC/OSQP   ", t2_ms), t2_ms, expected_t2);
+    rt::TaskProfiler prof_t3(formatTaskLabel("T3: Diagnostics ", t3_ms), t3_ms, expected_t3);
 
     // Pre-allocated control & latency telemetry buffers (owned by T1)
     const std::size_t log_cap = total_t1_steps / decimate_50hz + 16;
@@ -337,11 +390,20 @@ int main(int argc, char** argv) {
               << "  Platform       : " << rt::platformName() << " (" << hw_cores << " logical cores)\n"
               << "  Pin Mode       : " << pin_mode
               << " (T1->core " << core_t1 << ", T2->core " << core_t2 << ", T3->core " << core_t3 << ")\n"
-              << "  Duration       : " << duration_sec << " s (T1=" << total_t1_steps << " @ 500Hz, T2 @ 50Hz, T3 @ 10Hz)\n"
-              << "  NMPC           : horizon N=" << horizon << ", max_iter=" << max_iter
-              << ", inject_delay=" << inject_delay_ms << " ms\n"
+              << "  Timer Mode     : " << (spin_wait ? "hybrid sleep+spin" : "OS waitable/nanosleep") << "\n"
+              << "  Rates          : T1=" << t1_ms << " ms (" << (1000.0 / t1_ms) << " Hz), "
+              << "T2=" << t2_ms << " ms (" << (1000.0 / t2_ms) << " Hz), "
+              << "T3=" << t3_ms << " ms (" << (1000.0 / t3_ms) << " Hz)\n"
+              << "  Physics        : dt=" << (dt_physics * 1000.0) << " ms x " << physics_substeps
+              << " substeps (" << total_t1_steps << " T1 steps over " << duration_sec << " s)\n"
+              << "  NMPC           : horizon N=" << horizon << " (lookahead=" << (horizon * t2_ms)
+              << " ms), max_iter=" << max_iter << ", inject_delay=" << inject_delay_ms << " ms\n"
               << "  Stress Load    : " << stress_threads << " threads"
-              << (stress_threads > 0 ? (stress_shared ? " (shared control cores)" : " (system-wide)") : "") << "\n\n";
+              << (stress_threads > 0 ? (stress_shared ? " (shared control cores)" : " (system-wide)") : "") << "\n";
+    if (spin_wait && pin_mode == "single") {
+        std::cout << "  [Warning]      : --spin-wait with --pin-mode single can starve T2/T3 when T1 <= 2 ms; prefer --pin-mode multicore.\n";
+    }
+    std::cout << "\n";
 
     // --- 4. Synchronized Thread Launch ---
     std::atomic<bool> stop_flag{false};
@@ -382,13 +444,13 @@ int main(int argc, char** argv) {
         rt::PeriodicSleeper sleeper;
         ready_count.fetch_add(1, std::memory_order_release);
 
-        constexpr auto period = std::chrono::milliseconds(20);
+        const auto period = period_t2;
         rt::TimePoint next_release = t_epoch;
         std::uint64_t job_idx = 0;
         std::uint64_t cmd_seq = 1;
 
         while (!stop_flag.load(std::memory_order_acquire)) {
-            sleeper.sleepUntil(next_release);
+            sleeper.sleepUntil(next_release, spin_wait);
             if (stop_flag.load(std::memory_order_acquire)) {
                 break;
             }
@@ -457,14 +519,16 @@ int main(int argc, char** argv) {
         rt::PeriodicSleeper sleeper;
         ready_count.fetch_add(1, std::memory_order_release);
 
-        constexpr auto period = std::chrono::milliseconds(100);
-        constexpr std::size_t dft_window = 1500; // 3.0 s sliding window @ 500 Hz
+        const auto period = period_t3;
+        const std::size_t dft_window = std::max<std::size_t>(
+            16, static_cast<std::size_t>(std::round(3.0 / dt_fast))
+        ); // 3.0 s sliding window @ 1/dt_fast
         rt::TimePoint next_release = t_epoch;
         std::uint64_t job_idx = 0;
         double last_sim_t = 0.0;
 
         while (!stop_flag.load(std::memory_order_acquire)) {
-            sleeper.sleepUntil(next_release);
+            sleeper.sleepUntil(next_release, spin_wait);
             if (stop_flag.load(std::memory_order_acquire)) {
                 break;
             }
@@ -520,7 +584,7 @@ int main(int argc, char** argv) {
         rt::PeriodicSleeper sleeper;
         ready_count.fetch_add(1, std::memory_order_release);
 
-        constexpr auto period = std::chrono::milliseconds(2);
+        const auto period = period_t1;
         rt::TimePoint next_release = t_epoch;
 
         Eigen::Vector4d acc_res;
@@ -535,7 +599,7 @@ int main(int argc, char** argv) {
         std::uint64_t ticks_since_cmd   = 0;
 
         for (std::size_t step = 0; step < total_t1_steps; ++step) {
-            sleeper.sleepUntil(next_release);
+            sleeper.sleepUntil(next_release, spin_wait);
             const auto t_start = rt::Clock::now();
             const double sim_time = data->time;
             const auto capture_ns = std::chrono::duration_cast<rt::Ns>(t_start.time_since_epoch()).count();
@@ -586,8 +650,8 @@ int main(int argc, char** argv) {
                     ticks_since_cmd = 0;
                 } else {
                     ++ticks_since_cmd;
-                    // More than 12 fast ticks (24 ms > 20 ms NMPC period) without update => stale
-                    if (ticks_since_cmd > 12) {
+                    // More than 1.2 * T2 without a fresh NMPC update => stale
+                    if (ticks_since_cmd > stale_tick_limit) {
                         t1_stale_ticks.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
@@ -748,20 +812,27 @@ int main(int argc, char** argv) {
               << " ms, P99=" << e2e_stats.p99_ms << " ms, max=" << e2e_stats.max_ms << " ms\n"
               << "  ZOH Command Age @ T1   : mean=" << age_stats.mean_ms
               << " ms, P99=" << age_stats.p99_ms << " ms, max=" << age_stats.max_ms << " ms\n"
-              << "  T1 Stale Ticks (>24ms) : " << t1_stale_ticks.load() << " / " << total_t1_steps << "\n"
+              << "  T1 Stale Ticks (>" << std::setprecision(1) << stale_threshold_ms << "ms) : "
+              << t1_stale_ticks.load() << " / " << total_t1_steps << "\n"
               << "  OSQP Iterations        : mean=" << std::setprecision(1) << iter_stats.mean_ms
               << ", max=" << iter_stats.max_ms << " (fallbacks: " << nmpc_fallbacks.load() << ")\n"
               << "  SPSC Diag Ring Drops   : " << diag_ring.droppedCount() << "\n";
 
     // --- 6. CLOSED-LOOP CONTROL & FAULT DIAGNOSTICS SUMMARY ---
-    const std::size_t warmup_50hz = static_cast<std::size_t>(3.0 / dt_nmpc);
     double mean_ee_mm = 0.0, rmse_ee_mm = 0.0, max_ee_mm = 0.0;
     double ukf_q_mrad = 0.0, ukf_dq_rmse = 0.0, max_torque = 0.0;
 
-    if (ee_act_50hz.size() > warmup_50hz + 5) {
-        const std::size_t count = ee_act_50hz.size() - warmup_50hz;
+    std::size_t steady_start = time_50hz.size();
+    for (std::size_t i = 0; i < time_50hz.size(); ++i) {
+        if (time_50hz[i] >= 3.0) {
+            steady_start = i;
+            break;
+        }
+    }
+    if (ee_act_50hz.size() > steady_start + 5) {
+        const std::size_t count = ee_act_50hz.size() - steady_start;
         double sum_e = 0.0, sum_e2 = 0.0, sum_q2 = 0.0, sum_dq2 = 0.0;
-        for (std::size_t i = warmup_50hz; i < ee_act_50hz.size(); ++i) {
+        for (std::size_t i = steady_start; i < ee_act_50hz.size(); ++i) {
             const double err = (ee_act_50hz[i] - ee_ref_50hz[i]).norm();
             sum_e  += err;
             sum_e2 += err * err;
