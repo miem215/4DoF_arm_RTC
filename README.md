@@ -2,7 +2,7 @@
 
 A real-time control, estimation, and fault-diagnostics testbed for a **4-DoF compliant robotic arm** (MuJoCo physics with an unmodeled elastic flexure on Joint 2), migrated from a Python research prototype (CasADi/IPOPT) to a **zero-allocation C++20** implementation (Eigen, OSQP, MuJoCo C SDK) and extended with **multi-rate Rate-Monotonic Scheduling (RMS)**, **lock-free IPC**, and **real-time timing profiling**.
 
-Built to investigate the boundary between **control theory and computational platforms**: how multi-rate task partitioning, OS scheduling priorities, CPU core pinning, and multi-core cache/memory contention govern Worst-Case Response Time (WCRT), end-to-end latency, closed-loop tracking, and online fault diagnosability.
+Built to investigate the boundary between **control theory and real-time control**: how multi-rate task partitioning, OS scheduling priorities, CPU core pinning, and multi-core cache/memory contention govern Worst-Case Response Time (WCRT), end-to-end latency, closed-loop tracking, and online fault diagnosability.
 
 ---
 
