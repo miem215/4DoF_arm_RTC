@@ -33,6 +33,21 @@ Built to investigate the boundary between **control theory and real-time control
 
 ## System Architecture
 
+### 0. System Plant & Controller
+
+#### Physical Plant (`3DoFarm.xml`, MuJoCo `5 kHz` Physics)
+- **4-DoF Compliant Manipulator (`4.2 m` reach):** A `0.2 m` base plus four `1.0 m` links driven by four torque-limited hinge actuators (`±500 Nm`): Base yaw (`joint1`, Z-axis) and three coplanar pitch joints — Shoulder (`joint2`), Elbow (`joint3`), and Wrist (`joint4`, Y-axis).
+- **Unmodeled Gearbox Compliance:** Between the Joint 2 motor rotor (`0.5 kg`) and the shoulder link sits a passive elastic flexure (`joint2_flex`, nominal stiffness `50,000 Nm/rad`, damping `10 N·m·s/rad`), introducing real-world plant–model mismatch against the rigid-body controller.
+- **Noisy Sensing & Injected Hardware Fault:** Encoders measure joint positions and velocities with additive Gaussian noise (`σ_q = 3.0 mrad`, `σ_dq = 0.01 rad/s`), while a persistent `6.0 Hz`, `1.8 Nm` sinusoidal torque ripple is injected on Joint 2 to simulate a mechanical transmission/ballscrew defect.
+
+#### Control, Estimation & Diagnostic Goals
+1. **End-Effector Trajectory Tracking:** Track a moving 3D Cartesian target generated from a continuous sinusoidal shoulder sweep (`q2_ref(t) = 0.4 sin(2π · 0.2 t) + 0.8 rad`, `q3_ref = -0.6 rad`, sweeping ~`2 m`) while respecting joint limits (`±3.14 rad`) and staying within the `±500 Nm` actuator torque envelope.
+2. **Noise-Rejecting State Estimation (UKF):** Fuse noisy position/velocity measurements through a zero-allocation 8-state Unscented Kalman Filter `(q, dq)` to recover clean joint states below the `3.0 mrad` raw encoder noise floor.
+3. **Feedback-Linearized NMPC + Inverse Dynamics:** An SQP/OSQP nonlinear MPC plans optimal joint accelerations `u* = q̈_cmd` over horizon `N` using a double-integrator model and analytical Jacobian `J(q)` for Cartesian tracking; MuJoCo inverse dynamics (`mj_inverse`) then computes `τ = M(q) q̈_cmd + C(q, q̇) q̇ + g(q)` to cancel nonlinear inertia, Coriolis, and gravity coupling.
+4. **Online Fault Isolation:** Project acceleration residuals through the joint-space inertia matrix (`τ_res = M(q) · acc_res`) and evaluate a Hann-windowed `6.0 Hz` DFT to isolate the Joint 2 defect cleanly—overcoming inertial cross-coupling that otherwise amplifies the `6.0 Hz` signature onto Joint 3 in acceleration space.
+
+---
+
 ### 1. Deterministic C++20 Baseline (`arm_rt_sim`, Single-Rate 50 Hz)
 All four tasks run sequentially at `50 Hz` (`T = 20.0 ms`) with `5 kHz` MuJoCo physics (`dt = 0.2 ms`), zero per-tick heap allocations, and persistent OSQP KKT factorization updated in-place via shifted primal/dual warm-starts.
 
