@@ -6,6 +6,25 @@ Built to investigate the boundary between **control theory and real-time control
 
 ---
 
+## Table of Contents
+
+- [Repository Structure](#repository-structure)
+- [System Architecture](#system-architecture)
+  - [0. System Plant & Controller](#0-system-plant--controller)
+  - [1. Deterministic C++20 Baseline (`arm_rt_sim`, Single-Rate 50 Hz)](#1-deterministic-c20-baseline-arm_rt_sim-single-rate-50-hz)
+    - [Control–Timing Coupling (`T1` Inner Servo vs. `T2` NMPC Horizon)](#controltiming-coupling-t1-inner-servo-vs-t2-nmpc-horizon)
+  - [2. Multi-Rate Rate-Monotonic Scheduler & Profiler (`arm_rt_sched`)](#2-multi-rate-rate-monotonic-scheduler--profiler-arm_rt_sched)
+- [Control–Computing Co-Design & Tail-Latency Results](#controlcomputing-co-design--tail-latency-results)
+  - [Key Co-Design Findings](#key-co-design-findings)
+- [Multi-Rate Scheduling Benchmark Table](#multi-rate-scheduling-benchmark-table)
+- [Build & Run](#build--run)
+  - [Prerequisites](#prerequisites)
+  - [Windows (MSVC)](#windows-msvc)
+  - [Linux (`g++` / POSIX `SCHED_FIFO`)](#linux-g--posix-sched_fifo)
+- [Next Step](#next-step)
+
+---
+
 ## Repository Structure
 
 ```text
