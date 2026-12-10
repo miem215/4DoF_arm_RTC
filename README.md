@@ -65,6 +65,13 @@ Measured Release-mode execution profile (`N = 10`, `15 s` run):
 
 *Control & fault isolation (`t >= 3.0 s`):* EE tracking RMSE `166.8 mm` (phase-lag dominated on a 4.2 m arm sweeping ~2 m), UKF position RMSE `2.51 mrad` (below `3.0 mrad` raw encoder noise), peak torque `432.7 Nm` (`< 500 Nm` limit), and `6.0 Hz` Joint 2 fault cleanly isolated via torque residuals (`1.817 Nm` recovered vs. `1.80 Nm` injected) while reproducing the acceleration-domain amplification trap on Joint 3.
 
+#### Control–Timing Coupling (`T1` Inner Servo vs. `T2` NMPC Horizon)
+In a cascaded multi-rate controller, the inner-loop rate (`1 / T1`) and the outer-loop physical prediction horizon (`H = N · T2`) govern closed-loop performance in fundamentally different ways (see full multi-rate scaling measurements in [`rate_experiment_results.md`](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md)):
+
+- **Inner-loop rate (`T1`) drives estimation & feedback-linearization fidelity:** Increasing UKF + `mj_inverse` execution from `50 Hz` (`arm_rt_sim`) to `500 Hz` and `1 kHz` (`arm_rt_sched`) reduces discretization lag in nonlinear gravity/Coriolis/inertia cancellation (`τ = M(q) q̈_cmd + C(q, q̇) q̇ + g(q)`), improving steady-state EE tracking RMSE (`166.8 → 136.7 → ~128 mm`) and cutting peak torque (`432.7 → 305.4 → 279.2 Nm`).
+- **Outer-loop rate (`T2`) cannot be decoupled from physical lookahead (`N · T2`):** Increasing the NMPC rate only improves tracking when horizon steps `N` are scaled proportionally to preserve lookahead (`H >= 200 ms`, e.g. `50 Hz, N = 10` → `100 Hz, N = 20` improves RMSE from `136.7` to `127.5–129.9 mm`). Shrinking `T2` to `0.5 ms` (`2 kHz`) at fixed `N = 10` collapses the preview window to `5 ms` and drives EE RMSE to `1,775 mm`—demonstrating that sub-microsecond timing determinism (`< 0.001 ms` jitter, `0.074 ms` P99 response) cannot rescue a myopic controller.
+- **Plant inertia masks moderate `T1` jitter in mean error:** At `1 kHz / 100 Hz`, OS waitable timers suffer a `6.81%` `T1` deadline miss rate (`407 / 5,975`), yet average EE RMSE (`127.54 mm`) appears nearly unchanged relative to hybrid `--spin-wait` (`129.94 mm`, `0.02%` misses). Because manipulator inertia low-pass-filters isolated `~1 ms` jitter in position tracking, average control metrics can conceal eroding real-time safety margins—whereas `--spin-wait` cuts `T1` deadline misses by `400×`, reduces P99 response time `6×` (`1.366 → 0.227 ms`), and smooths peak torque (`286.2 → 279.2 Nm`).
+
 ---
 
 ### 2. Multi-Rate Rate-Monotonic Scheduler & Profiler (`arm_rt_sched`)
