@@ -1,6 +1,6 @@
 # 4DoF_arm_RTC — Real-Time Control & Multi-Rate Scheduling Testbed
 
-A **zero-allocation C++20** real-time control, state-estimation, and fault-diagnostics testbed (Eigen, OSQP, MuJoCo C SDK) for a **4-DoF compliant robotic arm** with an unmodeled elastic flexure on Joint 2 and an injected `6.0 Hz` torque fault.
+A **C++20** real-time control, state-estimation, and fault-diagnostics testbed (Eigen, OSQP, MuJoCo C SDK) for a **4-DoF compliant robotic arm** with an unmodeled elastic flexure on Joint 2 and an injected `6.0 Hz` torque fault.
 
 ---
 
@@ -76,6 +76,7 @@ Average execution time hides the rare worst-case stalls that trigger real-time d
 | **3. Rate Scaling Data** | [`01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md`](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md) | `500/50` vs. `1k/100` (OS & `--spin-wait`) vs. `10k/2k` measured summary table |
 | **4. Co-Design & Benchmarks** | [`docs/codesign_benchmarks.md`](docs/codesign_benchmarks.md) | Linux `SCHED_FIFO` + `stress-ng` sweeps, Horizon Pareto, `20 ms` deadline cliff, and tail-latency CCDFs |
 | **5. Build & Run** | [`docs/build_and_run.md`](docs/build_and_run.md) | Prerequisites, turnkey `run_linux_benchmark.sh`, manual Linux `SCHED_FIFO` & Windows MSVC commands |
+| **6. C++20 Impl. Notes** | [`01_Diagnostic_Boundaries/cpp_port/README.md`](01_Diagnostic_Boundaries/cpp_port/README.md) | Pre-allocated memory, persistent OSQP solver & warm-starts, lock-free IPC, and POSIX RT primitives |
 
 ```text
 4DoF_arm_RTC/
@@ -84,7 +85,7 @@ Average execution time hides the rare worst-case stalls that trigger real-time d
 └── 01_Diagnostic_Boundaries/
     ├── python_rt_sim/                 # Original Python/CasADi/IPOPT prototype & 3DoFarm.xml
     ├── figure/                        # Architecture, rate-scaling, Pareto & CCDF figures
-    └── cpp_port/                      # Zero-allocation C++20 port (arm_rt_sim, arm_rt_sched, sweeps)
+    └── cpp_port/                      # C++20 real-time control & RMS scheduling implementation (arm_rt_sim, arm_rt_sched, sweeps)
 ```
 
 ---

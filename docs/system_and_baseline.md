@@ -15,7 +15,7 @@
 
 ### Control, Estimation & Diagnostic Goals
 1. **End-Effector Trajectory Tracking:** Track a moving 3D Cartesian target generated from a continuous sinusoidal shoulder sweep (`0.2 Hz`, sweeping `~2 m`), while respecting joint limits (`±3.14 rad`) and staying within the `±500 Nm` actuator torque envelope.
-2. **Noise-Rejecting State Estimation (UKF):** Fuse noisy position/velocity measurements through a zero-allocation 8-state Unscented Kalman Filter `(q, dq)` to recover clean joint states below the `3.0 mrad` raw encoder noise floor.
+2. **Noise-Rejecting State Estimation (UKF):** Fuse noisy position/velocity measurements through an 8-state Unscented Kalman Filter `(q, dq)` to recover clean joint states below the `3.0 mrad` raw encoder noise floor.
 3. **Feedback-Linearized NMPC + Inverse Dynamics:** An SQP/OSQP nonlinear MPC plans optimal joint accelerations `u* = q̈_cmd` over horizon `N` using a double-integrator model and analytical Jacobian `J(q)` for Cartesian tracking; MuJoCo inverse dynamics (`mj_inverse`) then computes `τ = M(q) q̈_cmd + C(q, q̇) q̇ + g(q)` to cancel nonlinear inertia, Coriolis, and gravity coupling.
 4. **Online Fault Isolation:** Project acceleration residuals through the joint-space inertia matrix (`τ_res = M(q) · acc_res`) and evaluate a Hann-windowed `6.0 Hz` DFT to isolate the Joint 2 defect cleanly—overcoming inertial cross-coupling that otherwise amplifies the signature onto Joint 3 in acceleration space.
 
@@ -23,7 +23,7 @@
 
 ## 2. Deterministic C++20 Baseline (`arm_rt_sim`, Single-Rate 50 Hz)
 
-All four tasks run sequentially at `50 Hz` (`T = 20.0 ms`) with `5 kHz` MuJoCo physics (`dt = 0.2 ms`), zero per-tick heap allocations, and persistent OSQP KKT factorization updated in-place via shifted primal/dual warm-starts.
+All four tasks run sequentially at `50 Hz` (`T = 20.0 ms`) with `5 kHz` MuJoCo physics (`dt = 0.2 ms`) to establish per-task execution times and worst-case execution time (WCET) before multi-rate scheduling.
 
 ### Measured Release-Mode Execution Profile (`N = 10`, `15 s` run, Linux)
 

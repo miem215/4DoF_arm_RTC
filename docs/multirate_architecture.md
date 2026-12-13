@@ -6,7 +6,7 @@
 
 ## 1. Multi-Rate Rate-Monotonic Scheduler & Lock-Free IPC
 
-`arm_rt_sched` splits the single-rate loop into **3 concurrent Rate-Monotonic periodic threads** (`T1 <= T2 <= T3`) communicating strictly over **lock-free, zero-allocation buffers** (no mutexes and no priority inversion on the real-time control path):
+`arm_rt_sched` splits the single-rate loop into **3 concurrent Rate-Monotonic periodic threads** (`T1 <= T2 <= T3`) communicating strictly over **lock-free buffers** (no mutexes and no priority inversion on the real-time control path):
 
 ```text
   [T1: 500 Hz, High Prio] ── SeqLockBuffer (StateSnapshot) ──▶ [T2: 50 Hz, Medium Prio]
