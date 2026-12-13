@@ -18,7 +18,7 @@ A **zero-allocation C++20** real-time control, state-estimation, and fault-diagn
 
 | RQ / Dimension | Headline Result | Deep Dive |
 |---|---|---|
-| **Baseline (C++20)** | Single-rate `50 Hz` total WCET **`0.135 ms`** (`0.68%` util on Linux; `0.269 ms` on Windows dev host) | [System & Baseline](docs/system_and_baseline.md) |
+| **Baseline (C++20)** | Single-rate `50 Hz` total WCET **`0.135 ms`** (`0.68%` util on Linux; NMPC `< 0.11 ms`) | [System & Baseline](docs/system_and_baseline.md) |
 | **RQ1 · Multi-Rate Split** | Moving UKF + `mj_inverse` to `500 Hz` cuts EE RMSE **`166.4 → 124.5 mm`** & peak torque **`427 → 315 Nm`** | [Multi-Rate Architecture](docs/multirate_architecture.md) |
 | **RQ1 · Rate vs. Horizon** | Linux `clock_nanosleep` hits **`0 / 6,000` misses** (`0.339 ms` WCRT) at `1k / 100 Hz` (`N = 20`) with no spin-wait; collapsing `N · T2` to `5 ms` blows RMSE to **`1,775 mm`** | [Rate Scaling Results](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md) |
 | **RQ2 · Deadline Cliff** | On Linux, `T2` holds **`0` misses** up to `18 ms` compute (`18.14 ms` WCRT); crossing `20 ms` halves NMPC to `25 Hz`, spiking max ZOH age **`40 → 142 ms`** & RMSE **`132 → 164 mm`** | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
