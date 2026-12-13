@@ -75,6 +75,14 @@ if(MUJOCO_INCLUDE_DIR AND MUJOCO_LIBRARY)
     target_link_libraries(arm_rt_sched PRIVATE Eigen3::Eigen osqpstatic "${MUJOCO_LIBRARY}" Threads::Threads)
     if(WIN32)
         target_link_libraries(arm_rt_sched PRIVATE winmm)
+    elseif(UNIX)
+        # Embed MuJoCo's lib directory in RPATH so `sudo ./build/arm_rt_sched`
+        # resolves libmujoco.so even when sudo strips LD_LIBRARY_PATH.
+        get_filename_component(MUJOCO_LIB_DIR "${MUJOCO_LIBRARY}" DIRECTORY)
+        set_target_properties(arm_rt_sim arm_rt_sched PROPERTIES
+            BUILD_RPATH "${MUJOCO_LIB_DIR}"
+            INSTALL_RPATH "${MUJOCO_LIB_DIR}"
+        )
     endif()
 
     if(WIN32 AND EXISTS "${MUJOCO_DIR}/bin/mujoco.dll")

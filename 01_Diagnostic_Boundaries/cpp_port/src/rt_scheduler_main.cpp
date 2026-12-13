@@ -388,6 +388,8 @@ int main(int argc, char** argv) {
 
     std::cout << "Starting Multi-Rate Real-Time Scheduler (arm_rt_sched)\n"
               << "  Platform       : " << rt::platformName() << " (" << hw_cores << " logical cores)\n"
+              << "  OS / Kernel    : " << rt::osKernelInfo() << "\n"
+              << "  Process RT     : " << rt_guard.statusString() << "\n"
               << "  Pin Mode       : " << pin_mode
               << " (T1->core " << core_t1 << ", T2->core " << core_t2 << ", T3->core " << core_t3 << ")\n"
               << "  Timer Mode     : " << (spin_wait ? "hybrid sleep+spin" : "OS waitable/nanosleep") << "\n"
@@ -753,9 +755,11 @@ int main(int argc, char** argv) {
               << ", affinity=" << (cfg_t1.affinity_applied ? "PINNED" : "UNPINNED")
               << (cfg_t1.note.empty() ? "" : (" (" + cfg_t1.note + ")")) << "\n"
               << "  T2: prio=" << (cfg_t2.priority_applied ? "OK" : "FALLBACK")
-              << ", affinity=" << (cfg_t2.affinity_applied ? "PINNED" : "UNPINNED") << "\n"
+              << ", affinity=" << (cfg_t2.affinity_applied ? "PINNED" : "UNPINNED")
+              << (cfg_t2.note.empty() ? "" : (" (" + cfg_t2.note + ")")) << "\n"
               << "  T3: prio=" << (cfg_t3.priority_applied ? "OK" : "FALLBACK")
-              << ", affinity=" << (cfg_t3.affinity_applied ? "PINNED" : "UNPINNED") << "\n";
+              << ", affinity=" << (cfg_t3.affinity_applied ? "PINNED" : "UNPINNED")
+              << (cfg_t3.note.empty() ? "" : (" (" + cfg_t3.note + ")")) << "\n";
 
     constexpr std::size_t skip_t1 = 25;
     constexpr std::size_t skip_t2 = 5;

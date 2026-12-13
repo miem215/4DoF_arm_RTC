@@ -15,12 +15,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
@@ -39,6 +44,7 @@ def find_executable(explicit: str) -> Path:
         return p
 
     candidates = [
+        SCRIPT_DIR / "build_linux" / "arm_rt_sched",
         SCRIPT_DIR / "build" / "Release" / "arm_rt_sched.exe",
         SCRIPT_DIR / "build" / "arm_rt_sched.exe",
         SCRIPT_DIR / "build" / "arm_rt_sched",
@@ -50,6 +56,60 @@ def find_executable(explicit: str) -> Path:
     raise FileNotFoundError(
         "Could not locate arm_rt_sched binary. Build it first or pass --exe <path>."
     )
+
+
+def collect_platform_info(duration: float, with_stress_ng: bool, rt_sample_stdout: str = "") -> dict:
+    sys_name = platform.system()
+    cpu_model = platform.processor() or "unknown"
+    virt = "unknown"
+    sched_rt_runtime_us = None
+    is_root = False
+
+    if sys_name == "Linux":
+        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.exists():
+            for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.lower().startswith("model name") and ":" in line:
+                    cpu_model = line.split(":", 1)[1].strip()
+                    break
+        rt_rt = Path("/proc/sys/kernel/sched_rt_runtime_us")
+        if rt_rt.exists():
+            sched_rt_runtime_us = rt_rt.read_text(encoding="utf-8", errors="ignore").strip()
+        if shutil.which("systemd-detect-virt"):
+            v = subprocess.run(["systemd-detect-virt"], capture_output=True, text=True, check=False)
+            virt = v.stdout.strip() or "none"
+
+    rt_lines = [
+        ln.strip()
+        for ln in rt_sample_stdout.splitlines()
+        if any(k in ln for k in ("Platform", "OS / Kernel", "Process RT", "T1:", "T2:", "T3:"))
+    ]
+
+    return {
+        "system": sys_name,
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "logical_cores": os.cpu_count() or 0,
+        "cpu_model": cpu_model,
+        "virtualization": virt,
+        "sched_rt_runtime_us": sched_rt_runtime_us,
+        "is_root": is_root,
+        "duration_s": duration,
+        "with_stress_ng": with_stress_ng,
+        "rt_config_sample": rt_lines[:10],
+    }
+
+
+def format_os_label(info: dict | None) -> str:
+    if info:
+        sys_name = info.get("system", platform.system())
+        cores = info.get("logical_cores") or os.cpu_count() or "?"
+        if sys_name == "Linux":
+            rel = str(info.get("release", "")).split("-")[0]
+            return f"Linux {rel} ({cores} logical cores)"
+        return f"{sys_name} ({cores} logical cores)"
+    return f"{platform.system()} ({os.cpu_count() or '?'} logical cores)"
 
 
 def run_case(
@@ -64,7 +124,8 @@ def run_case(
     stress_shared: bool = False,
     inject_delay_ms: float = 0.0,
     csv_timing: Path | None = None,
-) -> None:
+    stress_ng_workers: int = 0,
+) -> str:
     cmd = [
         str(exe),
         "--xml", str(xml),
@@ -81,16 +142,59 @@ def run_case(
     if csv_timing is not None:
         cmd.extend(["--csv-timing", str(csv_timing)])
 
+    stress_desc = (
+        f"stress-ng={stress_ng_workers}"
+        if stress_ng_workers > 0
+        else f"stress={stress_threads}{' (shared)' if stress_shared else ''}"
+    )
     label = (
-        f"mode={pin_mode:9s} N={horizon:2d} delay={inject_delay_ms:4.1f}ms "
-        f"stress={stress_threads}{' (shared)' if stress_shared else ''}"
+        f"mode={pin_mode:9s} N={horizon:2d} delay={inject_delay_ms:4.1f}ms {stress_desc}"
     )
     print(f"[RUN] {label} ...", flush=True)
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    sng_proc = None
+    try:
+        if stress_ng_workers > 0:
+            sng_bin = shutil.which("stress-ng")
+            if not sng_bin:
+                raise RuntimeError("--with-stress-ng requested, but 'stress-ng' was not found in PATH.")
+            timeout_s = int(max(10, round(duration + 6.0)))
+            sng_cmd = [
+                sng_bin,
+                "--cpu", str(stress_ng_workers),
+                "--cache", str(stress_ng_workers),
+                "--quiet",
+                "--timeout", f"{timeout_s}s",
+            ]
+            sng_proc = subprocess.Popen(sng_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(0.35)  # Allow stress-ng workers to warm up caches before RT release
+
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    finally:
+        if sng_proc is not None:
+            sng_proc.terminate()
+            try:
+                sng_proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                sng_proc.kill()
+                sng_proc.wait()
+
     if res.returncode != 0:
         print(res.stdout)
         print(res.stderr, file=sys.stderr)
         raise RuntimeError(f"arm_rt_sched exited with code {res.returncode} for: {label}")
+
+    # Patch stress_threads column to reflect external stress-ng worker count in stress_ng_sweep.csv
+    if stress_ng_workers > 0 and summary_csv.exists():
+        lines = summary_csv.read_text(encoding="utf-8").splitlines()
+        if len(lines) >= 2:
+            cols = lines[-1].split(",")
+            if len(cols) >= 4:
+                cols[3] = str(stress_ng_workers)
+                lines[-1] = ",".join(cols)
+                summary_csv.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    return res.stdout
 
 
 def read_summary_csv(path: Path) -> list[dict[str, float | str]]:
@@ -373,6 +477,8 @@ def main() -> None:
     parser.add_argument("--duration", type=float, default=6.0, help="Duration per run in seconds (default: 6.0)")
     parser.add_argument("--data-dir", default=str(DEFAULT_DATA_DIR), help="Directory for sweep CSV outputs")
     parser.add_argument("--fig-dir", default=str(DEFAULT_FIG_DIR), help="Directory for PNG figures")
+    parser.add_argument("--fig-prefix", default="", help="Optional prefix for output PNG filenames (e.g. 'linux_')")
+    parser.add_argument("--with-stress-ng", action="store_true", help="Also run Experiment 4 with external Linux stress-ng CPU+cache load")
     parser.add_argument("--plot-only", action="store_true", help="Skip execution and re-plot from existing CSVs")
     args = parser.parse_args()
 
@@ -384,22 +490,34 @@ def main() -> None:
     horizon_csv = data_dir / "horizon_sweep.csv"
     delay_csv = data_dir / "delay_sweep.csv"
     cont_csv = data_dir / "contention_sweep.csv"
+    stressng_csv = data_dir / "stress_ng_sweep.csv"
+    meta_json = data_dir / "platform_info.json"
 
     trace_mc_0 = data_dir / "timing_multicore_s0.csv"
     trace_sc_4 = data_dir / "timing_single_s4_shared.csv"
     trace_mc_8 = data_dir / "timing_multicore_s8.csv"
     trace_un_8 = data_dir / "timing_unpinned_s8.csv"
 
+    trace_sng_mc_8 = data_dir / "timing_stressng_multicore_s8.csv"
+    trace_sng_sc_8 = data_dir / "timing_stressng_single_s8.csv"
+    trace_sng_un_8 = data_dir / "timing_stressng_unpinned_s8.csv"
+
+    platform_info: dict | None = None
     if not args.plot_only:
         exe = find_executable(args.exe)
         xml = Path(args.xml)
         for p in (horizon_csv, delay_csv, cont_csv):
             if p.exists():
                 p.unlink()
+        if args.with_stress_ng and stressng_csv.exists():
+            stressng_csv.unlink()
 
+        sample_stdout = ""
         print("=== Experiment 1: NMPC Horizon Sweep (Algorithmic Complexity Pareto) ===")
         for h in [5, 8, 10, 15, 20, 30]:
-            run_case(exe, xml, horizon_csv, args.duration, pin_mode="multicore", horizon=h)
+            out = run_case(exe, xml, horizon_csv, args.duration, pin_mode="multicore", horizon=h)
+            if not sample_stdout:
+                sample_stdout = out
 
         print("\n=== Experiment 2: Compute Latency & Deadline Overrun Sweep (N = 10) ===")
         for d in [0.0, 2.0, 5.0, 10.0, 15.0, 18.0, 22.0, 30.0]:
@@ -426,12 +544,36 @@ def main() -> None:
             pin_mode="single", horizon=10, stress_threads=4, stress_shared=True, csv_timing=trace_sc_4
         )
 
-    os_label = f"{platform.system()} ({os.cpu_count() or '?'} logical cores)"
+        if args.with_stress_ng:
+            print("\n=== Experiment 4: External Linux stress-ng CPU + Cache Contention ===")
+            for mode in ["multicore", "single", "unpinned"]:
+                for workers in [4, 8]:
+                    trace = None
+                    if workers == 8:
+                        trace = {
+                            "multicore": trace_sng_mc_8,
+                            "single": trace_sng_sc_8,
+                            "unpinned": trace_sng_un_8,
+                        }[mode]
+                    run_case(
+                        exe, xml, stressng_csv, args.duration,
+                        pin_mode=mode, horizon=10, stress_threads=0,
+                        csv_timing=trace, stress_ng_workers=workers
+                    )
+
+        platform_info = collect_platform_info(args.duration, args.with_stress_ng, sample_stdout)
+        meta_json.write_text(json.dumps(platform_info, indent=2), encoding="utf-8")
+        print(f"\nSaved platform metadata to: {meta_json}")
+    elif meta_json.exists():
+        platform_info = json.loads(meta_json.read_text(encoding="utf-8"))
+
+    os_label = format_os_label(platform_info)
     horizon_rows = read_summary_csv(horizon_csv)
     delay_rows = read_summary_csv(delay_csv)
     cont_rows = read_summary_csv(cont_csv)
 
-    plot_codesign_pareto(horizon_rows, delay_rows, cont_rows, fig_dir / "codesign_pareto.png", os_label)
+    prefix = args.fig_prefix
+    plot_codesign_pareto(horizon_rows, delay_rows, cont_rows, fig_dir / f"{prefix}codesign_pareto.png", os_label)
     plot_tail_latency_ccdf(
         [
             ("Multicore RMS (Unloaded)", "#2ca02c", trace_mc_0),
@@ -439,9 +581,21 @@ def main() -> None:
             ("Multicore RMS (8 LLC stress)", "#ff7f0e", trace_mc_8),
             ("Unpinned OS Default (8 LLC stress)", "#d62728", trace_un_8),
         ],
-        fig_dir / "rt_tail_latency_ccdf.png",
+        fig_dir / f"{prefix}rt_tail_latency_ccdf.png",
         os_label,
     )
+
+    if trace_sng_mc_8.exists() or trace_sng_un_8.exists():
+        plot_tail_latency_ccdf(
+            [
+                ("Multicore SCHED_FIFO (Unloaded)", "#2ca02c", trace_mc_0),
+                ("Single-Core SCHED_FIFO (8 stress-ng)", "#1f77b4", trace_sng_sc_8),
+                ("Multicore SCHED_FIFO (8 stress-ng)", "#ff7f0e", trace_sng_mc_8),
+                ("Unpinned SCHED_OTHER (8 stress-ng)", "#d62728", trace_sng_un_8),
+            ],
+            fig_dir / f"{prefix}rt_tail_latency_stressng_ccdf.png",
+            f"{os_label} — stress-ng",
+        )
 
 
 if __name__ == "__main__":

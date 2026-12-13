@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <thread>
 
@@ -20,6 +21,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <sys/mman.h>
+#include <sys/utsname.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -54,7 +56,12 @@ public:
 #ifdef _WIN32
         timer_res_ok_ = (timeBeginPeriod(1) == TIMERR_NOERROR);
 #elif defined(__linux__)
-        mem_locked_ = (mlockall(MCL_CURRENT | MCL_FUTURE) == 0);
+        if (mlockall(MCL_CURRENT | MCL_FUTURE) == 0) {
+            mem_locked_ = true;
+        } else {
+            mem_locked_ = false;
+            mlock_errno_ = errno;
+        }
 #endif
     }
 
@@ -76,9 +83,24 @@ public:
     bool memoryLocked() const { return mem_locked_; }
     bool highResTimerActive() const { return timer_res_ok_; }
 
+    std::string statusString() const {
+#ifdef _WIN32
+        return timer_res_ok_ ? "timeBeginPeriod(1)=OK" : "timeBeginPeriod(1)=FAILED";
+#elif defined(__linux__)
+        if (mem_locked_) {
+            return "mlockall(MCL_CURRENT|MCL_FUTURE)=LOCKED";
+        }
+        return std::string("mlockall=FALLBACK (") + std::strerror(mlock_errno_) +
+               "; run with sudo or CAP_IPC_LOCK)";
+#else
+        return "N/A";
+#endif
+    }
+
 private:
     bool mem_locked_   = false;
     bool timer_res_ok_ = false;
+    int  mlock_errno_  = 0;
 };
 
 inline const char* platformName() {
@@ -88,6 +110,20 @@ inline const char* platformName() {
     return "Linux (POSIX SCHED_FIFO / pthreads)";
 #else
     return "Generic C++20";
+#endif
+}
+
+inline std::string osKernelInfo() {
+#ifdef __linux__
+    utsname uts{};
+    if (uname(&uts) == 0) {
+        return std::string(uts.sysname) + " " + uts.release + " " + uts.machine;
+    }
+    return "Linux (unknown kernel)";
+#elif defined(_WIN32)
+    return "Windows (Win32)";
+#else
+    return "Unknown OS";
 #endif
 }
 
@@ -127,15 +163,18 @@ inline ThreadConfigResult configureCurrentThread(PriorityLevel level, int core_i
         const int rc = pthread_setschedparam(th, SCHED_FIFO, &sp);
         if (rc == 0) {
             res.priority_applied = true;
+            res.note = "SCHED_FIFO prio=" + std::to_string(sp.sched_priority);
         } else {
             res.priority_applied = false;
-            res.note = "SCHED_FIFO denied (run with sudo or CAP_SYS_NICE); using SCHED_OTHER";
+            res.note = std::string("SCHED_FIFO denied (") + std::strerror(rc) +
+                       "; run with sudo or CAP_SYS_NICE); using SCHED_OTHER";
         }
     } else {
         res.priority_applied = true;
+        res.note = "SCHED_OTHER";
     }
 
-    if (core_id >= 0) {
+    if (core_id >= 0 && core_id < CPU_SETSIZE) {
         cpu_set_t cpuset;
         CPU_ZERO(&cpuset);
         CPU_SET(core_id, &cpuset);

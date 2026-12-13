@@ -1,0 +1,9 @@
+{
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "logical_cores": 12,
+  "cpu_model": "Intel64 Family 6 Model 158 Stepping 10, GenuineIntel",
+  "virtualization": "none (native host)",
+  "duration_s": 6.0
+}
