@@ -6,11 +6,11 @@ A **C++20** real-time control, state-estimation, and fault-diagnostics testbed (
 
 ## Research Goal & Questions
 
-> **Research Goal:** Characterize and co-design the cyber-physical coupling between fixed-priority **Rate-Monotonic Scheduling** (`SCHED_FIFO`, core affinity, `mlockall`, wait-free IPC) and closed-loop **Nonlinear MPC + UKF + online fault diagnosability** in a multi-rate robotic manipulator under resource contention and unmodeled mechanical compliance.
+> **Research Goal:** Characterize and co-design the cyber-physical coupling between fixed-priority **Rate-Monotonic Scheduling** (`SCHED_FIFO`, core affinity, `mlockall`, lock-free IPC) and closed-loop **Nonlinear MPC + UKF + online fault diagnosability** in a multi-rate robotic manipulator under resource contention and unmodeled mechanical compliance.
 
 - **RQ1 (Multi-Rate Partitioning & Period–Horizon Coupling):** How should estimation/inverse dynamics (`T1`), nonlinear optimization (`T2`), and spectral diagnostics (`T3`) be partitioned across rates without collapsing the MPC prediction horizon (`H = N · T2`)?
 - **RQ2 (Deadline Overruns & Tail-Latency Sensitivity):** How do compute latency, deadline misses, and OS wake-up jitter propagate into closed-loop tracking accuracy and online fault isolation?
-- **RQ3 (OS Scheduling & Contention Isolation):** To what extent do POSIX `SCHED_FIFO`, `mlockall`, CPU pinning, and wait-free IPC preserve RTA schedulability under heavy multi-core and `stress-ng` contention?
+- **RQ3 (OS Scheduling & Contention Isolation):** To what extent do POSIX `SCHED_FIFO`, `mlockall`, CPU pinning, and lock-free IPC preserve RTA schedulability under heavy multi-core and `stress-ng` contention?
 
 ---
 
@@ -21,7 +21,7 @@ A **C++20** real-time control, state-estimation, and fault-diagnostics testbed (
 | **Baseline (C++20)** | Single-rate `50 Hz` total WCET **`0.135 ms`** (`0.68%` util on Linux; NMPC `< 0.11 ms`) | [System & Baseline](docs/system_and_baseline.md) |
 | **RQ1 · Multi-Rate Split** | Moving UKF + `mj_inverse` to `500 Hz` cuts EE RMSE **`166.4 → 124.5 mm`** & peak torque **`427 → 315 Nm`** | [Multi-Rate Architecture](docs/multirate_architecture.md) |
 | **RQ1 · Rate vs. Horizon** | Linux `clock_nanosleep` hits **`0 / 6,000` misses** (`0.339 ms` WCRT) at `1k / 100 Hz` (`N = 20`) with no spin-wait; collapsing `N · T2` to `5 ms` blows RMSE to **`1,775 mm`** | [Rate Scaling Results](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md) |
-| **RQ2 · Deadline Cliff** | On Linux, `T2` holds **`0` misses** up to `18 ms` compute (`18.14 ms` WCRT); crossing `20 ms` halves NMPC to `25 Hz`, spiking max ZOH age **`40 → 142 ms`** & RMSE **`132 → 164 mm`** | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
+| **RQ2 · Deadline Cliff** | On Linux, `T2` holds **`0` misses** up to `18 ms` compute (`18.14 ms` WCRT); crossing `20 ms` halves NMPC to `25 Hz` (skip-next catch-up), spiking max ZOH age **`40 → 142 ms`** & RMSE **`132 → 164 mm`** | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
 | **RQ3 · `SCHED_FIFO` + `stress-ng`** | Pinned `SCHED_FIFO` + `mlockall` holds **`0 / 3,000` misses (`0.27 ms` WCRT, `35 µs` P99 jitter)** under `8 stress-ng` workers vs. **`374 / 3,000` (`12.5%`, `8.01 ms` WCRT)** unpinned `SCHED_OTHER` | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
 | **RQ2/3 · Fault Isolation** | `M(q)` torque-residual DFT keeps **`100%`** `6.0 Hz` Joint 2 fault isolation across all `30` Linux latency & `stress-ng` sweeps | [System & Baseline](docs/system_and_baseline.md) |
 
@@ -32,7 +32,7 @@ A **C++20** real-time control, state-estimation, and fault-diagnostics testbed (
 ### 1. System Plant & Multi-Rate Cascaded Architecture
 The physical plant is a 4-DoF compliant robotic arm simulated in MuJoCo at `5 kHz` (`dt = 0.2 ms`) with an unmodeled elastic gearbox flexure on Joint 2 (`50,000 Nm/rad`), noisy joint encoders, and a persistent `6.0 Hz` sinusoidal torque fault. The closed-loop system is decomposed into four distinct tasks: 8-state UKF estimation, SQP/OSQP NMPC planning, inverse dynamics (`mj_inverse`), and online spectral fault diagnostics (`M(q)` torque residuals + `6 Hz` DFT). 
 
-We first run these tasks sequentially in a [deterministic single-rate `50 Hz` C++20 baseline (`main.cpp` / `arm_rt_sim`)](docs/system_and_baseline.md) to measure each task's execution time and WCET. Guided by those per-task timings—rather than throttling fast estimation and inverse dynamics to the `50 Hz` NMPC—we split execution into a [three-thread **Rate-Monotonic (RMS)** multi-rate architecture](docs/multirate_architecture.md) (`T1: 500 Hz` UKF + `mj_inverse`, `T2: 50 Hz` OSQP NMPC, `T3: 10 Hz` online `6 Hz` DFT) communicating strictly via wait-free `SeqLockBuffer` and `SpscRingBuffer` to eliminate mutexes and priority inversion.
+We first run these tasks sequentially in a [deterministic single-rate `50 Hz` C++20 baseline (`main.cpp` / `arm_rt_sim`)](docs/system_and_baseline.md) to measure each task's execution time and WCET. Guided by those per-task timings—rather than throttling fast estimation and inverse dynamics to the `50 Hz` NMPC—we split execution into a [three-thread **Rate-Monotonic (RMS)** multi-rate architecture](docs/multirate_architecture.md) (`T1: 500 Hz` UKF + `mj_inverse`, `T2: 50 Hz` OSQP NMPC, `T3: 10 Hz` online `6 Hz` DFT) communicating strictly via a lock-free `SeqLockBuffer` (wait-free writer) and wait-free `SpscRingBuffer` to eliminate mutexes and priority inversion.
 
 ![System Plant & Multi-Rate Cascaded Control Architecture](01_Diagnostic_Boundaries/figure/system_block_diagram.png)
 
@@ -48,7 +48,7 @@ Shrinking `T2` to `0.5 ms` at fixed `N = 10` collapses the prediction horizon (`
 ---
 
 ### 3. Linux Co-Design Trade-Offs (`SCHED_FIFO` + `mlockall`)
-Validated on Ubuntu 24.04 (`Linux 6.8.0`, 4 dedicated AMD EPYC vCPUs, `mlockall=LOCKED`, `SCHED_FIFO prio=80/60/40`), our [control–computing co-design sweeps](docs/codesign_benchmarks.md) map algorithmic complexity, compute latency, OS contention, and physical tracking accuracy. Panels `(a)`–`(d)` vary the NMPC horizon (`N = 5..30`), synthetic NMPC compute delay (`0..30 ms`), and background LLC contention (`0..8` stress threads), exposing the **`N = 10..15` Pareto knee** (`125.8–126.3 mm` RMSE at `0.089–0.129 ms` mean NMPC solve), the sharp **`20 ms` deadline overrun cliff** (`0` misses up to `18 ms`, `100%` overrun at `22 ms`), and **`0.0%` `T1` misses** with flat **`2.0–4.0 ms`** E2E P99 latency under `SCHED_FIFO` contention.
+Validated on Ubuntu 24.04 (`Linux 6.8.0`, 4 dedicated AMD EPYC vCPUs, `mlockall=LOCKED`, `SCHED_FIFO prio=80/60/40`), our [control–computing co-design sweeps](docs/codesign_benchmarks.md) map algorithmic complexity, compute latency, OS contention, and physical tracking accuracy. Panels `(a)`–`(d)` vary the NMPC horizon (`N = 5..30`), synthetic NMPC compute delay (`0..30 ms`), and background LLC contention (`0..8` stress threads), exposing the **`N = 10..15` Pareto knee** (`125.8–126.3 mm` RMSE at `0.089–0.129 ms` mean NMPC solve), the sharp **`20 ms` deadline overrun cliff** (`0` misses up to `18 ms`, `100%` overrun at `22 ms`), and **`0.0%` `T1` misses** with flat cause–effect E2E P99 latency under `SCHED_FIFO` contention—**`2.03 ms`** (`1` `T1` tick) in `single`-core RMS (where priority ordering implicitly serializes `T1 → T2` at each shared release) vs. **`4.03 ms`** (`2` `T1` ticks) in parallel `multicore` release without phase offsets.
 
 ![Linux Control-Computing Co-Design Trade-Offs](01_Diagnostic_Boundaries/figure/linux_codesign_pareto.png)
 
@@ -63,9 +63,10 @@ Average execution time hides the rare worst-case stalls that trigger real-time d
 
 ## Scope, Limitations & Future Work
 
-- **Virtualized Generic Kernel vs. Bare-Metal `PREEMPT_RT`:** Linux benchmarks were collected on dedicated KVM vCPUs (`Linux 6.8.0` generic); bare-metal industrial deployment with `PREEMPT_RT`, `isolcpus`/`nohz_full`, and `/dev/cpu_dma_latency=0` is the natural next step to bound microsecond IRQ latency and eliminate unloaded idle C-state wake-up tails.
+- **Virtualized Generic Kernel vs. Bare-Metal `PREEMPT_RT`:** Linux benchmarks were collected on dedicated KVM vCPUs (`Linux 6.8.0` generic); bare-metal deployment with `PREEMPT_RT`, `isolcpus`/`nohz_full`, `/dev/cpu_dma_latency=0`, and hardware PMU (`perf`) LLC-miss counters is the natural next step to bound microsecond IRQ latency and eliminate unloaded idle C-state wake-up tails.
+- **Measurement-Based WCET & Cause–Effect Phase Alignment:** The RTA profiler uses measured WCETs under single-core fixed-priority assumptions (omitting static WCET bounds, cache-related preemption delay, and shared memory-bus interference); adding explicit multicore release offsets (or Logical Execution Time / LET semantics) would eliminate the `2.0 ms` `T1 → T2` cause–effect phase gap observed under simultaneous multicore release.
 - **Software-in-the-Loop vs. Hardware-in-the-Loop (HIL):** `T1` currently integrates MuJoCo in-thread (`mj_step`); on physical hardware, EtherCAT/CAN fieldbus transport and encoder ADC latency replace physics stepping in the `T1` critical path.
-- **Static RMS vs. Anytime / Slack-Aware Control:** Fixed-priority RMS protects `T1` during `T2` overruns, but extending `T2` to **anytime SQP/OSQP** (terminating early within a deadline budget) or dynamic-slack scheduling would soften the `20 ms` overrun cliff.
+- **Static RMS vs. Anytime / Weakly-Hard Control:** Fixed-priority RMS protects `T1` during `T2` overruns, but extending `T2` to **anytime SQP/OSQP** (terminating early within a deadline budget) or **weakly-hard `(m, k)`-firm** overload policies would soften the `20 ms` skip-next overrun cliff.
 
 ---
 
