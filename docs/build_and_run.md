@@ -11,30 +11,7 @@
 
 ---
 
-## Windows (MSVC)
-```powershell
-cd 01_Diagnostic_Boundaries/cpp_port
-cmake -S . -B build -DMUJOCO_DIR="D:/MuJoCo"
-cmake --build build --config Release --target arm_rt_sim arm_rt_sched
-
-# 1. Single-rate 50 Hz baseline + control plot
-.\build\Release\arm_rt_sim.exe
-python plot_results.py sim_log.csv
-
-# 2. Multi-rate RMS scheduler (multicore / single / unpinned + optional contention)
-.\build\Release\arm_rt_sched.exe --duration 10 --pin-mode multicore --csv-timing timing.csv --csv-control ctrl.csv
-.\build\Release\arm_rt_sched.exe --duration 10 --pin-mode single --stress-threads 4 --stress-shared
-
-# 3. Custom task periods & hybrid spin-wait timer
-.\build\Release\arm_rt_sched.exe --duration 6 --t1-ms 1.0 --t2-ms 10.0 --t3-ms 50.0 --horizon 20 --spin-wait
-
-# 4. Full control-computing co-design sweep & Pareto / CCDF plots
-python codesign_sweep.py --duration 6.0
-```
-
----
-
-## Linux (`g++` / POSIX `SCHED_FIFO` + `mlockall` + `stress-ng`)
+## Linux (`g++` / POSIX `SCHED_FIFO` + `mlockall` + `stress-ng`) — Primary Benchmark
 
 ### Turnkey Cloud / Industrial Linux Run (Recommended)
 Designed for Ubuntu 24.04 `x86_64` / `aarch64` (e.g., Hetzner Cloud dedicated-vCPU **`CCX23`** 4-core or **`CCX33`** 8-core, or a bare-metal industrial Linux PC):
@@ -62,7 +39,32 @@ sudo python3 codesign_sweep.py --exe ./build_linux/arm_rt_sched --duration 6.0 \
     --data-dir ./benchmark_data/linux --fig-dir ../figure --fig-prefix linux_ --with-stress-ng
 ```
 
-### Cross-OS Comparison (Windows vs. Linux)
+---
+
+## Windows (MSVC) — Development Host Baseline
+```powershell
+cd 01_Diagnostic_Boundaries/cpp_port
+cmake -S . -B build -DMUJOCO_DIR="D:/MuJoCo"
+cmake --build build --config Release --target arm_rt_sim arm_rt_sched
+
+# 1. Single-rate 50 Hz baseline + control plot
+.\build\Release\arm_rt_sim.exe
+python plot_results.py sim_log.csv
+
+# 2. Multi-rate RMS scheduler (multicore / single / unpinned + optional contention)
+.\build\Release\arm_rt_sched.exe --duration 10 --pin-mode multicore --csv-timing timing.csv --csv-control ctrl.csv
+.\build\Release\arm_rt_sched.exe --duration 10 --pin-mode single --stress-threads 4 --stress-shared
+
+# 3. Custom task periods & hybrid spin-wait timer
+.\build\Release\arm_rt_sched.exe --duration 6 --t1-ms 1.0 --t2-ms 10.0 --t3-ms 50.0 --horizon 20 --spin-wait
+
+# 4. Full control-computing co-design sweep & Pareto / CCDF plots
+python codesign_sweep.py --duration 6.0
+```
+
+---
+
+## Cross-OS Comparison (Windows vs. Linux)
 Copy `benchmark_data/linux/` back to your workstation (if run on a remote Linux host) and generate the side-by-side Release Jitter & Tail-Latency CCDF figure plus Markdown summary table:
 
 ```powershell

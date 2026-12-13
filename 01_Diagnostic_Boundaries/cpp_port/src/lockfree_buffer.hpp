@@ -21,7 +21,8 @@ public:
     // Wait-free write (single producer only)
     void write(const T& value) noexcept {
         const std::uint64_t s = seq_.load(std::memory_order_relaxed);
-        seq_.store(s + 1, std::memory_order_release); // Odd: write in progress
+        seq_.store(s + 1, std::memory_order_relaxed); // Odd: write in progress
+        std::atomic_thread_fence(std::memory_order_release); // Keep data_ write after odd seq on weakly-ordered CPUs
         data_ = value;
         seq_.store(s + 2, std::memory_order_release); // Even: consistent snapshot ready
     }

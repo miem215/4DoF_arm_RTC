@@ -13,7 +13,7 @@ This document explains the low-level C++20, numerical-solver, and OS-level desig
 | [`src/rt_scheduler_main.cpp`](src/rt_scheduler_main.cpp) | Multi-rate 3-thread RMS runtime (`T1` Servo+UKF+ID, `T2` NMPC, `T3` Diagnostics), CLI, and CSV exporters (`arm_rt_sched`) |
 | [`src/main.cpp`](src/main.cpp) | Sequential single-rate `50 Hz` WCET baseline (`arm_rt_sim`) |
 | [`src/rt_platform.hpp`](src/rt_platform.hpp) | OS RT primitives: Linux `SCHED_FIFO`, `pthread_setaffinity_np`, `mlockall`, `clock_nanosleep` (plus Win32 dev fallback) |
-| [`src/lockfree_buffer.hpp`](src/lockfree_buffer.hpp) | Wait-free `SeqLockBuffer<T>` and cache-line-padded `SpscRingBuffer<T, N>` |
+| [`src/lockfree_buffer.hpp`](src/lockfree_buffer.hpp) | Lock-free `SeqLockBuffer<T>` (wait-free writer) and cache-line-padded wait-free `SpscRingBuffer<T, N>` |
 | [`src/rt_profiler.hpp`](src/rt_profiler.hpp) | Pre-allocated per-job profiler, percentile stats, Liu–Layland bound, and exact RTA solver |
 | [`src/nmpc_controller.cpp`](src/nmpc_controller.cpp) | Real-Time Iteration (RTI) SQP controller backed by OSQP v1.0.0 |
 | [`src/filter.cpp`](src/filter.cpp) | Fixed-size Eigen 8-state Unscented Kalman Filter (UKF) |
@@ -29,7 +29,7 @@ This document explains the low-level C++20, numerical-solver, and OS-level desig
 Dynamic memory allocation (`malloc` / `new` / growing `std::vector`) inside a real-time loop acquires global allocator locks and can trigger OS page faults, producing millisecond-scale latency spikes.
 
 - **Pre-allocation at startup:** All solver matrices (`A_`, `P_`, `c_`, `l_`, `u_`, warm-start vectors), UKF fixed-size Eigen matrices (`Matrix<double, 8, 17>`), telemetry logs, and `TaskProfiler` record vectors are sized and reserved **once before the real-time threads release**.
-- **Page locking on Linux (`mlockall`):** `rt::ProcessRtGuard` in [`src/rt_platform.hpp`](src/rt_platform.hpp) calls `mlockall(MCL_CURRENT | MCL_FUTURE)` so the kernel pins all current and future process pages in RAM, preventing minor/major page-fault stalls during control execution.
+- **Page locking on Linux (`mlockall`):** `rt::ProcessRtGuard` in [`src/rt_platform.hpp`](src/rt_platform.hpp) calls `mlockall(MCL_CURRENT | MCL_FUTURE)` so the kernel pins all current and future process pages in RAM, preventing minor/major page-fault stalls during control execution. *(On bare-metal deployments, zero post-warmup allocations and page faults can be audited directly via `mallinfo2()` and `getrusage(RUSAGE_SELF)`.)*
 
 ---
 
@@ -60,7 +60,7 @@ Two implementation techniques keep mean solve time around **`0.07 ms`** (`< 0.11
 
 Standard mutexes between threads of different priorities (`T1 > T2 > T3`) risk **priority inversion** (a low-priority thread holding a lock blocks a high-priority control loop). All inter-thread payloads are trivially copyable structs exchanged without locks:
 
-- **`SeqLockBuffer<T>` (`T1 ↔ T2`):** Single-writer, multi-reader latest-value snapshot buffer using a monotonic atomic sequence counter (`memory_order_acquire` / `memory_order_release`). Writers never block (`wait-free`); readers retry only if a write occurred mid-copy.
+- **`SeqLockBuffer<T>` (`T1 ↔ T2`):** Single-writer, multi-reader latest-value snapshot buffer using a monotonic atomic sequence counter with explicit acquire/release fences (`memory_order_acquire` / `memory_order_release`) so payload writes remain ordered between the odd/even sequence increments even on weakly-ordered architectures (`aarch64`). Writers never block (`wait-free`); readers are `lock-free` and retry only if a write overlaps the copy.
 - **`SpscRingBuffer<T, 4096>` (`T1 → T3`):** Power-of-two single-producer, single-consumer bounded ring buffer with `alignas(64)` cache-line padding on `head_`, `tail_`, and `dropped_` to eliminate cross-core false sharing. Under severe overload, low-priority diagnostics drop frames cleanly instead of stalling `T1`.
 
 ---
