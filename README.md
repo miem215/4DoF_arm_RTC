@@ -2,20 +2,28 @@
 
 A **zero-allocation C++20** real-time control, state-estimation, and fault-diagnostics testbed (Eigen, OSQP, MuJoCo C SDK) for a **4-DoF compliant robotic arm** with an unmodeled elastic flexure on Joint 2 and an injected `6.0 Hz` torque fault.
 
-**Research focus:** Quantifying the boundary between **control theory and real-time computing**—how multi-rate task partitioning (`T1 / T2 / T3`), MPC prediction horizon (`N · T2`), OS scheduling priorities (RMS), CPU core pinning, and cache contention govern Worst-Case Response Time (WCRT), end-to-end latency, tracking accuracy, and online fault diagnosability.
+---
+
+## Research Goal & Questions
+
+> **Research Goal:** Characterize and co-design the cyber-physical coupling between fixed-priority **Rate-Monotonic Scheduling** (`SCHED_FIFO`, core affinity, `mlockall`, wait-free IPC) and closed-loop **Nonlinear MPC + UKF + online fault diagnosability** in a multi-rate robotic manipulator under resource contention and unmodeled mechanical compliance.
+
+- **RQ1 (Multi-Rate Partitioning & Period–Horizon Coupling):** How should estimation/inverse dynamics (`T1`), nonlinear optimization (`T2`), and spectral diagnostics (`T3`) be partitioned across rates without collapsing the MPC physical preview horizon (`H = N · T2`)?
+- **RQ2 (Deadline Overruns & Tail-Latency Sensitivity):** How do compute latency, deadline misses, and OS wake-up jitter propagate into closed-loop tracking accuracy and online fault isolation?
+- **RQ3 (OS Scheduling & Contention Isolation):** To what extent do POSIX `SCHED_FIFO`, `mlockall`, CPU pinning, and wait-free IPC preserve RTA schedulability under heavy multi-core and `stress-ng` contention?
 
 ---
 
 ## Key Results at a Glance
 
-| Dimension | Headline Result | Deep Dive |
+| RQ / Dimension | Headline Result | Deep Dive |
 |---|---|---|
-| **Deterministic C++20 Port** | Single-rate `50 Hz` total WCET **`0.135 ms`** (`0.68%` util on Linux; `0.269 ms` on Windows dev host) | [System & Baseline](docs/system_and_baseline.md) |
-| **Multi-Rate Partitioning** | Moving UKF + `mj_inverse` to `500 Hz` cuts EE RMSE **`166.4 → 124.5 mm`** & peak torque **`427 → 315 Nm`** | [Multi-Rate Architecture](docs/multirate_architecture.md) |
-| **Rate vs. Horizon (`N · T2`)** | Linux `clock_nanosleep` hits **`0 / 6,000` misses** (`0.339 ms` WCRT) at `1k / 100 Hz` (`N = 20`) with no spin-wait; collapsing `N · T2` to `5 ms` blows RMSE to **`1,775 mm`** | [Rate Scaling Results](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md) |
-| **Deadline Overrun Cliff** | On Linux, `T2` holds **`0` misses** up to `18 ms` compute (`18.14 ms` WCRT); crossing `20 ms` halves NMPC to `25 Hz`, spiking max ZOH age **`40 → 142 ms`** & RMSE **`132 → 164 mm`** | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
-| **Linux `SCHED_FIFO` & `stress-ng`** | Pinned `SCHED_FIFO` + `mlockall` holds **`0 / 3,000` misses (`0.27 ms` WCRT, `35 µs` P99 jitter)** under `8 stress-ng` workers vs. **`374 / 3,000` (`12.5%`, `8.01 ms` WCRT)** unpinned `SCHED_OTHER` | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
-| **Failure Isolation** | `M(q)` torque-residual DFT keeps **`100%`** `6.0 Hz` Joint 2 fault isolation across all `30` Linux latency & `stress-ng` sweeps | [System & Baseline](docs/system_and_baseline.md) |
+| **Baseline (C++20)** | Single-rate `50 Hz` total WCET **`0.135 ms`** (`0.68%` util on Linux; `0.269 ms` on Windows dev host) | [System & Baseline](docs/system_and_baseline.md) |
+| **RQ1 · Multi-Rate Split** | Moving UKF + `mj_inverse` to `500 Hz` cuts EE RMSE **`166.4 → 124.5 mm`** & peak torque **`427 → 315 Nm`** | [Multi-Rate Architecture](docs/multirate_architecture.md) |
+| **RQ1 · Rate vs. Horizon** | Linux `clock_nanosleep` hits **`0 / 6,000` misses** (`0.339 ms` WCRT) at `1k / 100 Hz` (`N = 20`) with no spin-wait; collapsing `N · T2` to `5 ms` blows RMSE to **`1,775 mm`** | [Rate Scaling Results](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md) |
+| **RQ2 · Deadline Cliff** | On Linux, `T2` holds **`0` misses** up to `18 ms` compute (`18.14 ms` WCRT); crossing `20 ms` halves NMPC to `25 Hz`, spiking max ZOH age **`40 → 142 ms`** & RMSE **`132 → 164 mm`** | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
+| **RQ3 · `SCHED_FIFO` + `stress-ng`** | Pinned `SCHED_FIFO` + `mlockall` holds **`0 / 3,000` misses (`0.27 ms` WCRT, `35 µs` P99 jitter)** under `8 stress-ng` workers vs. **`374 / 3,000` (`12.5%`, `8.01 ms` WCRT)** unpinned `SCHED_OTHER` | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
+| **RQ2/3 · Fault Isolation** | `M(q)` torque-residual DFT keeps **`100%`** `6.0 Hz` Joint 2 fault isolation across all `30` Linux latency & `stress-ng` sweeps | [System & Baseline](docs/system_and_baseline.md) |
 
 ---
 
@@ -49,6 +57,14 @@ Average execution time hides the rare worst-case stalls that trigger real-time d
 
 ---
 
+## Scope, Limitations & Future Work
+
+- **Virtualized Generic Kernel vs. Bare-Metal `PREEMPT_RT`:** Linux benchmarks were collected on dedicated KVM vCPUs (`Linux 6.8.0` generic); bare-metal industrial deployment with `PREEMPT_RT`, `isolcpus`/`nohz_full`, and `/dev/cpu_dma_latency=0` is the natural next step to bound microsecond IRQ latency and eliminate unloaded idle C-state wake-up tails.
+- **Software-in-the-Loop vs. Hardware-in-the-Loop (HIL):** `T1` currently integrates MuJoCo in-thread (`mj_step`); on physical hardware, EtherCAT/CAN fieldbus transport and encoder ADC latency replace physics stepping in the `T1` critical path.
+- **Static RMS vs. Anytime / Slack-Aware Control:** Fixed-priority RMS protects `T1` during `T2` overruns, but extending `T2` to **anytime SQP/OSQP** (terminating early within a deadline budget) or dynamic-slack scheduling would soften the `20 ms` overrun cliff.
+
+---
+
 ## Documentation & Repository Map
 
 | Section | Document | Contents |
@@ -56,8 +72,8 @@ Average execution time hides the rare worst-case stalls that trigger real-time d
 | **1. Plant & Baseline** | [`docs/system_and_baseline.md`](docs/system_and_baseline.md) | MuJoCo compliant arm model, UKF/NMPC/fault-isolation goals, single-rate `50 Hz` C++20 WCET table |
 | **2. Multi-Rate RMS & Rates** | [`docs/multirate_architecture.md`](docs/multirate_architecture.md) | 3-thread RMS design, lock-free IPC, RTA profiler, `T1`/`T2` horizon coupling & `500/50/10 Hz` rationale |
 | **3. Rate Scaling Data** | [`01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md`](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md) | `500/50` vs. `1k/100` (OS & `--spin-wait`) vs. `10k/2k` measured summary table |
-| **4. Co-Design & Benchmarks** | [`docs/codesign_benchmarks.md`](docs/codesign_benchmarks.md) | Horizon Pareto, `20 ms` deadline cliff, LLC contention analysis, and full scheduling benchmark table |
-| **5. Build & Run** | [`docs/build_and_run.md`](docs/build_and_run.md) | Prerequisites, Windows MSVC & Linux `SCHED_FIFO` build/run commands, and next steps |
+| **4. Co-Design & Benchmarks** | [`docs/codesign_benchmarks.md`](docs/codesign_benchmarks.md) | Linux `SCHED_FIFO` + `stress-ng` sweeps, Horizon Pareto, `20 ms` deadline cliff, and tail-latency CCDFs |
+| **5. Build & Run** | [`docs/build_and_run.md`](docs/build_and_run.md) | Prerequisites, turnkey `run_linux_benchmark.sh`, manual Linux `SCHED_FIFO` & Windows MSVC commands |
 
 ```text
 4DoF_arm_RTC/
