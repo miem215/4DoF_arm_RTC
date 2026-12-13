@@ -27,19 +27,21 @@ All four tasks run sequentially at `50 Hz` (`T = 20.0 ms`) with `5 kHz` MuJoCo p
 
 ### Measured Release-Mode Execution Profile (`N = 10`, `15 s` run)
 
-| Task | Mean (ms) | P99 (ms) | WCET (ms) | Utilization (`WCET / 20 ms`) |
+| Task | Linux Mean / P99 / WCET (ms) | Linux Util (`WCET / 20 ms`) | Windows Dev WCET (ms) | Windows Util |
 |---|---:|---:|---:|---:|
-| UKF (State Estimation) | 0.0052 | 0.0084 | 0.0426 | 0.21% |
-| NMPC (C++20 / OSQP) | 0.0997 | 0.1285 | 0.1840 | 0.92% |
-| Inverse Dynamics (`mj_inverse`) | 0.0175 | 0.0289 | 0.0395 | 0.20% |
-| Online Diagnostics (`M(q)` + torque residual) | 0.0013 | 0.0026 | 0.0032 | 0.02% |
-| **Total Worst-Case Sum** | — | — | **0.2693** | **1.35%** |
+| UKF (State Estimation) | 0.0017 / 0.0021 / **0.0073** | 0.04% | 0.0426 | 0.21% |
+| NMPC (C++20 / OSQP) | 0.0697 / 0.0893 / **0.1074** | 0.54% | 0.1840 | 0.92% |
+| Inverse Dynamics (`mj_inverse`) | 0.0051 / 0.0054 / **0.0197** | 0.10% | 0.0395 | 0.20% |
+| Online Diagnostics (`M(q)` + torque residual) | 0.0002 / 0.0003 / **0.0008** | 0.00% | 0.0032 | 0.02% |
+| **Total Worst-Case Sum** | **0.1351 ms** | **0.68%** | **0.2693 ms** | **1.35%** |
+
+*Linux target: Ubuntu 24.04 (`Linux 6.8.0`, AMD EPYC-Milan, `g++ -O3`). Windows dev host: 12-core Intel laptop (MSVC Release).*
 
 ### Baseline Control & Fault-Isolation Performance (`t >= 3.0 s`)
-- **End-Effector Tracking RMSE:** `166.8 mm` (phase-lag dominated on a `4.2 m` arm sweeping `~2 m`)
+- **End-Effector Tracking RMSE:** `166.4 mm` on Linux (`166.8 mm` on Windows; phase-lag dominated on a `4.2 m` arm sweeping `~2 m`)
 - **UKF Position RMSE:** `2.51 mrad` (below the `3.0 mrad` raw encoder noise floor)
-- **Peak Applied Torque:** `432.7 Nm` (`< 500 Nm` limit)
-- **Fault Isolation (`6.0 Hz`):** Cleanly isolated on Joint 2 via torque residuals (`1.817 Nm` recovered vs. `1.80 Nm` injected) while reproducing the acceleration-domain amplification trap on Joint 3.
+- **Peak Applied Torque:** `426.9 Nm` on Linux (`432.7 Nm` on Windows; `< 500 Nm` limit)
+- **Fault Isolation (`6.0 Hz`):** Cleanly isolated on Joint 2 via torque residuals (`1.776–1.817 Nm` recovered vs. `1.80 Nm` injected) while reproducing the acceleration-domain amplification trap on Joint 3.
 
 ---
 

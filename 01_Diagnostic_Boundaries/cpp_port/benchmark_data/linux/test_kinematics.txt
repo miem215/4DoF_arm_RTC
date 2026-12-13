@@ -1,0 +1,4 @@
+q = [0, 0, 0, 0] -> EE pos:
+  0   0 4.2
+
+Jacobian max error: 1.33329e-10

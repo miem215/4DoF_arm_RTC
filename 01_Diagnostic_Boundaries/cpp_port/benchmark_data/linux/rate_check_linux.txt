@@ -1,0 +1,95 @@
+=== Linux clock_nanosleep: 500 / 50 / 10 Hz (N=10, multicore, no spin-wait) ===
+Starting Multi-Rate Real-Time Scheduler (arm_rt_sched)
+  Platform       : Linux (POSIX SCHED_FIFO / pthreads) (4 logical cores)
+  OS / Kernel    : Linux 6.8.0-155-generic x86_64
+  Process RT     : mlockall(MCL_CURRENT|MCL_FUTURE)=LOCKED
+  Pin Mode       : multicore (T1->core 1, T2->core 2, T3->core 3)
+  Timer Mode     : OS waitable/nanosleep
+  Rates          : T1=2 ms (500 Hz), T2=20 ms (50 Hz), T3=100 ms (10 Hz)
+  Physics        : dt=0.2 ms x 10 substeps (3000 T1 steps over 6 s)
+  NMPC           : horizon N=10 (lookahead=200 ms), max_iter=400, inject_delay=0 ms
+  Stress Load    : 0 threads
+
+Thread RT Config:
+  T1: prio=OK, affinity=PINNED (SCHED_FIFO prio=80)
+  T2: prio=OK, affinity=PINNED (SCHED_FIFO prio=60)
+  T3: prio=OK, affinity=PINNED (SCHED_FIFO prio=40)
+
+=== MULTI-RATE REAL-TIME PROFILING SUMMARY (ms) ===
+Task                     |  Jobs |  Jit P99 |  Jit Max |  ExecAvg |     WCET |  RespP99 |     WCRT | Misses
+----------------------------------------------------------------------------------------------------------
+T1: Servo+UKF+ID (500Hz) |  3000 |    0.021 |    0.754 |    0.070 |    0.117 |    0.112 |    0.861 |      0
+T2: NMPC/OSQP    (50Hz)  |   300 |    0.851 |    2.146 |    0.095 |    0.158 |    0.937 |    2.235 |      0
+T3: Diagnostics  (10Hz)  |    60 |    2.791 |    2.791 |    0.101 |    0.218 |    2.944 |    2.944 |      0
+----------------------------------------------------------------------------------------------------------
+
+=== RATE-MONOTONIC SCHEDULABILITY ANALYSIS (Single-Core RTA Bound) ===
+Task (RMS Priority)      |   T (ms) |    C_wcet |    Util |   RTA WCRT |  Meas WCRT | Status
+--------------------------------------------------------------------------------------
+T1: Servo+UKF+ID (500Hz) |      2.0 |    0.1173 |   5.87% |     0.1173 |     0.8610 | PASS
+T2: NMPC/OSQP    (50Hz)  |     20.0 |    0.1578 |   0.79% |     0.2752 |     2.2351 | PASS
+T3: Diagnostics  (10Hz)  |    100.0 |    0.2180 |   0.22% |     0.4931 |     2.9437 | PASS
+--------------------------------------------------------------------------------------
+Total Utilization U = 6.87%  (Liu-Layland Bound U_LL(3) = 77.98% -> SUFFICIENT PASS; Exact RTA: SCHEDULABLE)
+
+=== END-TO-END LATENCY & IPC HEALTH ===
+  Fresh NMPC E2E Latency : mean=2.127 ms, P99=4.004 ms, max=4.006 ms
+  ZOH Command Age @ T1   : mean=11.130 ms, P99=20.006 ms, max=22.003 ms
+  T1 Stale Ticks (>24.0ms) : 0 / 3000
+  OSQP Iterations        : mean=18.0, max=25.0 (fallbacks: 0)
+  SPSC Diag Ring Drops   : 0
+
+=== CLOSED-LOOP CONTROL & ONLINE FAULT ISOLATION (t >= 3.0 s) ===
+  EE Tracking Mean / RMSE / Max : 114.83 / 125.32 / 178.45 mm
+  UKF Pos / Vel RMSE            : 2.448 mrad / 0.005 rad/s
+  Peak Applied Torque           : 346.04 Nm (limit: 500 Nm)
+  6 Hz Fault Isolation (Torque) : Joint 2 (Shoulder) (J2=19.688 Nm, SNR=5.5 dB)
+  Online T3 Isolation Accuracy  : 100.0% (29/29 ticks)
+
+=== Linux clock_nanosleep: 1000 / 100 / 20 Hz (N=20, multicore, no spin-wait) ===
+Starting Multi-Rate Real-Time Scheduler (arm_rt_sched)
+  Platform       : Linux (POSIX SCHED_FIFO / pthreads) (4 logical cores)
+  OS / Kernel    : Linux 6.8.0-155-generic x86_64
+  Process RT     : mlockall(MCL_CURRENT|MCL_FUTURE)=LOCKED
+  Pin Mode       : multicore (T1->core 1, T2->core 2, T3->core 3)
+  Timer Mode     : OS waitable/nanosleep
+  Rates          : T1=1 ms (1000 Hz), T2=10 ms (100 Hz), T3=50 ms (20 Hz)
+  Physics        : dt=0.2 ms x 5 substeps (6000 T1 steps over 6 s)
+  NMPC           : horizon N=20 (lookahead=200 ms), max_iter=400, inject_delay=0 ms
+  Stress Load    : 0 threads
+
+Thread RT Config:
+  T1: prio=OK, affinity=PINNED (SCHED_FIFO prio=80)
+  T2: prio=OK, affinity=PINNED (SCHED_FIFO prio=60)
+  T3: prio=OK, affinity=PINNED (SCHED_FIFO prio=40)
+
+=== MULTI-RATE REAL-TIME PROFILING SUMMARY (ms) ===
+Task                     |  Jobs |  Jit P99 |  Jit Max |  ExecAvg |     WCET |  RespP99 |     WCRT | Misses
+----------------------------------------------------------------------------------------------------------
+T1: Servo+UKF+ID (1000Hz) |  6000 |    0.061 |    0.096 |    0.049 |    0.274 |    0.282 |    0.339 |      0
+T2: NMPC/OSQP    (100Hz) |   600 |    0.077 |    1.888 |    0.155 |    0.837 |    0.767 |    1.994 |      0
+T3: Diagnostics  (20Hz)  |   120 |    0.207 |    0.392 |    0.176 |    0.402 |    0.443 |    0.526 |      0
+----------------------------------------------------------------------------------------------------------
+
+=== RATE-MONOTONIC SCHEDULABILITY ANALYSIS (Single-Core RTA Bound) ===
+Task (RMS Priority)      |   T (ms) |    C_wcet |    Util |   RTA WCRT |  Meas WCRT | Status
+--------------------------------------------------------------------------------------
+T1: Servo+UKF+ID (1000Hz) |      1.0 |    0.2739 |  27.39% |     0.2739 |     0.3386 | PASS
+T2: NMPC/OSQP    (100Hz) |     10.0 |    0.8370 |   8.37% |     1.3849 |     1.9943 | PASS
+T3: Diagnostics  (20Hz)  |     50.0 |    0.4018 |   0.80% |     1.7867 |     0.5262 | PASS
+--------------------------------------------------------------------------------------
+Total Utilization U = 36.57%  (Liu-Layland Bound U_LL(3) = 77.98% -> SUFFICIENT PASS; Exact RTA: SCHEDULABLE)
+
+=== END-TO-END LATENCY & IPC HEALTH ===
+  Fresh NMPC E2E Latency : mean=1.404 ms, P99=2.015 ms, max=2.064 ms
+  ZOH Command Age @ T1   : mean=5.907 ms, P99=11.002 ms, max=12.009 ms
+  T1 Stale Ticks (>12.0ms) : 0 / 6000
+  OSQP Iterations        : mean=16.5, max=25.0 (fallbacks: 0)
+  SPSC Diag Ring Drops   : 0
+
+=== CLOSED-LOOP CONTROL & ONLINE FAULT ISOLATION (t >= 3.0 s) ===
+  EE Tracking Mean / RMSE / Max : 125.06 / 129.78 / 174.69 mm
+  UKF Pos / Vel RMSE            : 2.504 mrad / 0.005 rad/s
+  Peak Applied Torque           : 289.76 Nm (limit: 500 Nm)
+  6 Hz Fault Isolation (Torque) : Joint 2 (Shoulder) (J2=2087.064 Nm, SNR=5.9 dB)
+  Online T3 Isolation Accuracy  : 100.0% (59/59 ticks)

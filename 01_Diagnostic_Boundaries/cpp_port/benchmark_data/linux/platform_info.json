@@ -1,0 +1,24 @@
+{
+  "system": "Linux",
+  "release": "6.8.0-155-generic",
+  "machine": "x86_64",
+  "logical_cores": 4,
+  "cpu_model": "AMD EPYC-Milan Processor",
+  "virtualization": "kvm",
+  "sched_rt_runtime_us": "950000",
+  "is_root": true,
+  "duration_s": 6.0,
+  "with_stress_ng": true,
+  "rt_config_sample": [
+    "Platform       : Linux (POSIX SCHED_FIFO / pthreads) (4 logical cores)",
+    "OS / Kernel    : Linux 6.8.0-155-generic x86_64",
+    "Process RT     : mlockall(MCL_CURRENT|MCL_FUTURE)=LOCKED",
+    "T1: prio=OK, affinity=PINNED (SCHED_FIFO prio=80)",
+    "T2: prio=OK, affinity=PINNED (SCHED_FIFO prio=60)",
+    "T3: prio=OK, affinity=PINNED (SCHED_FIFO prio=40)",
+    "T1: Servo+UKF+ID (500Hz) |  3000 |    0.024 |    2.136 |    0.066 |    0.109 |    0.104 |    2.214 |      2",
+    "T2: NMPC/OSQP    (50Hz)  |   301 |    0.054 |    1.618 |    0.057 |    0.126 |    0.161 |    1.679 |      0",
+    "T3: Diagnostics  (10Hz)  |    61 |    0.054 |    0.054 |    0.104 |    0.251 |    0.288 |    0.288 |      0",
+    "T1: Servo+UKF+ID (500Hz) |      2.0 |    0.1087 |   5.43% |     0.1087 |     2.2136 | PASS"
+  ]
+}

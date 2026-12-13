@@ -10,12 +10,12 @@ A **zero-allocation C++20** real-time control, state-estimation, and fault-diagn
 
 | Dimension | Headline Result | Deep Dive |
 |---|---|---|
-| **Deterministic C++20 Port** | Single-rate `50 Hz` total WCET **`0.269 ms`** (`1.35%` util; NMPC `< 0.19 ms`) | [System & Baseline](docs/system_and_baseline.md) |
-| **Multi-Rate Partitioning** | Moving UKF + `mj_inverse` to `500 Hz` cuts EE RMSE **`166.8 → 124.4 mm`** & peak torque **`433 → 305 Nm`** | [Multi-Rate Architecture](docs/multirate_architecture.md) |
-| **Rate vs. Horizon (`N · T2`)** | `500 / 50 / 10 Hz` (`N = 10`, `200 ms`) is Pareto-optimal (**`0%` misses** on OS timers); collapsing `N · T2` to `5 ms` at `10k / 2k Hz` blows RMSE to **`1,775 mm`** | [Rate Scaling Results](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md) |
-| **Deadline Overrun Cliff** | Crossing `T2 = 20 ms` flips NMPC from `50 Hz → 25 Hz`, spiking max command age **`48 → 142.5 ms`** & RMSE **`127 → 164 mm`** | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
-| **Scheduling & Contention** | Multicore RMS cuts `T1` misses **`3.7×`** under 8 LLC stress threads; single-core RMS holds **`0 / 3000` misses** under 4 shared stress threads | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
-| **Failure Isolation** | `M(q)` torque-residual DFT keeps **`100%`** `6.0 Hz` Joint 2 fault isolation across all 24 latency & contention sweeps | [System & Baseline](docs/system_and_baseline.md) |
+| **Deterministic C++20 Port** | Single-rate `50 Hz` total WCET **`0.135 ms`** (`0.68%` util on Linux; `0.269 ms` on Windows dev host) | [System & Baseline](docs/system_and_baseline.md) |
+| **Multi-Rate Partitioning** | Moving UKF + `mj_inverse` to `500 Hz` cuts EE RMSE **`166.4 → 124.5 mm`** & peak torque **`427 → 315 Nm`** | [Multi-Rate Architecture](docs/multirate_architecture.md) |
+| **Rate vs. Horizon (`N · T2`)** | Linux `clock_nanosleep` hits **`0 / 6,000` misses** (`0.339 ms` WCRT) at `1k / 100 Hz` (`N = 20`) with no spin-wait; collapsing `N · T2` to `5 ms` blows RMSE to **`1,775 mm`** | [Rate Scaling Results](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md) |
+| **Deadline Overrun Cliff** | On Linux, `T2` holds **`0` misses** up to `18 ms` compute (`18.14 ms` WCRT); crossing `20 ms` halves NMPC to `25 Hz`, spiking max ZOH age **`40 → 142 ms`** & RMSE **`132 → 164 mm`** | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
+| **Linux `SCHED_FIFO` & `stress-ng`** | Pinned `SCHED_FIFO` + `mlockall` holds **`0 / 3,000` misses (`0.27 ms` WCRT, `35 µs` P99 jitter)** under `8 stress-ng` workers vs. **`374 / 3,000` (`12.5%`, `8.01 ms` WCRT)** unpinned `SCHED_OTHER` | [Co-Design & Benchmarks](docs/codesign_benchmarks.md) |
+| **Failure Isolation** | `M(q)` torque-residual DFT keeps **`100%`** `6.0 Hz` Joint 2 fault isolation across all `30` Linux latency & `stress-ng` sweeps | [System & Baseline](docs/system_and_baseline.md) |
 
 ---
 
@@ -29,23 +29,23 @@ The physical plant is a 4-DoF compliant robotic arm simulated in MuJoCo at `5 kH
 ---
 
 ### 2. Multi-Rate Period Scaling & MPC Horizon Coupling (`T1` vs. `T2`)
-Because the single-rate C++20 tasks finish in microseconds, a natural question is how fast `T1`, `T2`, and `T3` *should* run—and whether pushing rates to `1 kHz` or `10 kHz` improves closed-loop control. In our [multi-rate scaling & `--spin-wait` experiments](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md), we compare `500 / 50 / 10 Hz`, `1k / 100 / 20 Hz`, and `10k / 2k / 100 Hz` under standard OS waitable timers vs. a hybrid `--spin-wait` timer (see the full [control–timing coupling analysis](docs/multirate_architecture.md#2-controltiming-coupling-t1-inner-servo-vs-t2-nmpc-horizon)). Two key findings stand out: shrinking `T2` to `0.5 ms` at fixed `N = 10` collapses the physical preview horizon (`H = N · T2 = 5 ms`) and drives RMSE to `1,775 mm` despite sub-microsecond jitter, whereas `500 / 50 / 10 Hz` (`N = 10`, `200 ms`) achieves **`0.00%` misses** on standard OS timers without burning dedicated busy-spin cores.
+Because the single-rate C++20 tasks finish in microseconds, a natural question is how fast `T1`, `T2`, and `T3` *should* run—and whether pushing rates to `1 kHz` or `10 kHz` improves closed-loop control. In our [multi-rate scaling & `--spin-wait` experiments](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md), we compare `500 / 50 / 10 Hz`, `1k / 100 / 20 Hz`, and `10k / 2k / 100 Hz` (see the full [control–timing coupling analysis](docs/multirate_architecture.md#2-controltiming-coupling-t1-inner-servo-vs-t2-nmpc-horizon)). Shrinking `T2` to `0.5 ms` at fixed `N = 10` collapses the physical preview horizon (`H = N · T2 = 5 ms`) and drives RMSE to `1,775 mm` despite sub-microsecond jitter; on Linux `SCHED_FIFO` + `clock_nanosleep(TIMER_ABSTIME)`, both `500 / 50 / 10 Hz` (`N = 10`, `0 / 3,000` misses, `0.021 ms` P99 jitter) and `1000 / 100 / 20 Hz` (`N = 20`, `0 / 6,000` misses, `0.061 ms` P99 jitter, `0.339 ms` WCRT) run deterministically without busy-spinning, while `500 / 50 / 10 Hz` preserves generous schedulability headroom.
 
 ![Multi-Rate Scaling & Hybrid Spin-Wait Timer Results](01_Diagnostic_Boundaries/figure/rate_scaling_results.png)
 
 ---
 
-### 3. Control–Computing Co-Design Trade-Offs
-With `500 / 50 / 10 Hz` fixed as the operating baseline, our [control–computing co-design sweeps](docs/codesign_benchmarks.md) map the boundary between algorithmic complexity, compute latency, OS contention, and physical tracking accuracy. Panels `(a)`–`(d)` vary the NMPC horizon (`N = 5..30`), synthetic NMPC compute delay (`0..30 ms`), and background LLC cache-thrashing stress threads (`0..8`), exposing the **`N = 15` Pareto knee**, the sharp **`20 ms` deadline overrun cliff** (where missing `T2` halves the effective NMPC rate from `50 Hz` to `25 Hz`), and the end-to-end latency advantage of L1/L2 cache locality under `Single-Core RMS`.
+### 3. Linux Co-Design Trade-Offs (`SCHED_FIFO` + `mlockall`)
+Validated on Ubuntu 24.04 (`Linux 6.8.0`, 4 dedicated AMD EPYC vCPUs, `mlockall=LOCKED`, `SCHED_FIFO prio=80/60/40`), our [control–computing co-design sweeps](docs/codesign_benchmarks.md) map algorithmic complexity, compute latency, OS contention, and physical tracking accuracy. Panels `(a)`–`(d)` vary the NMPC horizon (`N = 5..30`), synthetic NMPC compute delay (`0..30 ms`), and background LLC contention (`0..8` stress threads), exposing the **`N = 10..15` Pareto knee** (`125.8–126.3 mm` RMSE at `0.089–0.129 ms` mean NMPC solve), the sharp **`20 ms` deadline overrun cliff** (`0` misses up to `18 ms`, `100%` overrun at `22 ms`), and **`0.0%` `T1` misses** with flat **`2.0–4.0 ms`** E2E P99 latency under `SCHED_FIFO` contention.
 
-![Control-Computing Co-Design Trade-Offs](01_Diagnostic_Boundaries/figure/codesign_pareto.png)
+![Linux Control-Computing Co-Design Trade-Offs](01_Diagnostic_Boundaries/figure/linux_codesign_pareto.png)
 
 ---
 
-### 4. Real-Time Tail-Latency CCDF
-Average execution time hides the rare worst-case stalls that trigger real-time deadline misses. The log-scale complementary CDF `P(Response Time >= x)` below plots the full response-time tails (wake-up jitter + compute + preemption) of `T1` (`2.0 ms` deadline, red dashed line) and `T2` (`20.0 ms` deadline) across `Single-Core RMS`, `Multicore RMS`, and `Unpinned` OS scheduling under shared-core and `32 MB` LLC contention (see the [full scheduling benchmark table](docs/codesign_benchmarks.md#2-multi-rate-scheduling-benchmark-table)). Curves that drop steeply to the left of the red dashed line remain deterministic (`0%` misses); any tail crossing to the right directly reads out the deadline miss rate.
+### 4. Linux Real-Time Tail-Latency CCDF (`SCHED_FIFO` vs. `SCHED_OTHER` Under `stress-ng`)
+Average execution time hides the rare worst-case stalls that trigger real-time deadline misses. The log-scale complementary CDF `P(Response Time >= x)` below plots the full response-time tails of `T1` (`2.0 ms` deadline, red dashed line) and `T2` (`20.0 ms` deadline) on Linux under `8` external `stress-ng` (`--cpu 8 --cache 8`) workers (see the [full Linux & `stress-ng` benchmark tables](docs/codesign_benchmarks.md#2-linux-scheduling--stress-ng-benchmark-table)). Both pinned `SCHED_FIFO` modes (`multicore` and `single`) drop vertically at **`0.27 ms` (`0 / 3,000` misses, `8×` safety margin)**, whereas unpinned default `SCHED_OTHER` crosses the `2.0 ms` deadline **`12.5%` of the time (`374 / 3,000` misses, `WCRT = 8.01 ms`)**. *(The `0.1%` unloaded `multicore` tail reflects KVM vCPU idle `HLT`/C-state wake-up latency that disappears once cores stay in `C0`—showing why bare-metal industrial deployments pin `/dev/cpu_dma_latency=0`.)*
 
-![Real-Time Tail-Latency CCDF](01_Diagnostic_Boundaries/figure/rt_tail_latency_ccdf.png)
+![Linux Real-Time Tail-Latency CCDF under stress-ng](01_Diagnostic_Boundaries/figure/linux_rt_tail_latency_stressng_ccdf.png)
 
 ---
 
@@ -71,13 +71,19 @@ Average execution time hides the rare worst-case stalls that trigger real-time d
 
 ---
 
-## Quick Start
+## Quick Start (Linux `SCHED_FIFO` + `mlockall`)
 
-```powershell
+```bash
 cd 01_Diagnostic_Boundaries/cpp_port
-cmake -S . -B build -DMUJOCO_DIR="D:/MuJoCo"
-cmake --build build --config Release --target arm_rt_sim arm_rt_sched
-.\build\Release\arm_rt_sched.exe --duration 10 --pin-mode multicore
+./run_linux_benchmark.sh   # Installs deps + MuJoCo SDK, builds Release, runs SCHED_FIFO + stress-ng sweeps
 ```
 
-→ Full Windows (MSVC) and Linux (`g++` / POSIX `SCHED_FIFO` + `mlockall`) instructions in [`docs/build_and_run.md`](docs/build_and_run.md).
+Or build and run manually on Linux:
+```bash
+cd 01_Diagnostic_Boundaries/cpp_port
+cmake -S . -B build_linux -DCMAKE_BUILD_TYPE=Release -DMUJOCO_DIR="$HOME/mujoco"
+cmake --build build_linux -j --target arm_rt_sim arm_rt_sched
+sudo ./build_linux/arm_rt_sched --duration 10 --pin-mode multicore --csv-timing timing_linux.csv
+```
+
+→ Full Linux (`g++` / `SCHED_FIFO` / `stress-ng`) and Windows (MSVC) build & run instructions in [`docs/build_and_run.md`](docs/build_and_run.md).

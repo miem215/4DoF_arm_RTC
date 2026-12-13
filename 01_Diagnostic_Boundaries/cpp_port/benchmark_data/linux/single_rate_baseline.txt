@@ -1,0 +1,46 @@
+Starting C++ Real-Time Diagnostic Run
+  Model     : ../python_rt_sim/3DoFarm.xml
+  Duration  : 15 s (750 control steps @ 50 Hz)
+  Horizon   : 10
+  Stiffness : 50000 Nm/rad
+
+Simulation Time: 2.00 seconds
+Simulation Time: 4.00 seconds
+Simulation Time: 6.00 seconds
+Simulation Time: 8.00 seconds
+Simulation Time: 10.00 seconds
+Simulation Time: 12.00 seconds
+Simulation Time: 14.00 seconds
+
+=== REAL-TIME EXECUTION PROFILE (Period T = 20.0 ms) ===
+Task                     | Mean (ms) |  P99 (ms) | WCET (ms) | Util (WCET/T)
+----------------------------------------------------------------------------
+UKF (State Estimation)   |    0.0017 |    0.0021 |    0.0073 |         0.04%
+NMPC (C++/OSQP)          |    0.0697 |    0.0893 |    0.1074 |         0.54%
+Inverse Dynamics         |    0.0051 |    0.0054 |    0.0197 |         0.10%
+Online Diagnostics       |    0.0002 |    0.0003 |    0.0008 |         0.00%
+----------------------------------------------------------------------------
+Total Worst-Case Sum: 0.1351 ms / 20.0 ms (0.68% utilization)
+
+=== NMPC CONTROL & TRACKING PERFORMANCE (steady-state t >= 3.0 s) ===
+  EE Tracking Mean Error : 154.24 mm
+  EE Tracking RMSE       : 166.36 mm
+  EE Tracking Max Error  : 268.11 mm
+  UKF Position RMSE      : 2.511 mrad
+  UKF Velocity RMSE      : 0.013 rad/s
+  Peak Applied Torque    : 426.89 Nm (limit: 500 Nm)
+  Peak J2 Flex Deflect.  : 8.538 mrad
+
+[DIAGNOSTIC REPORT @ 6.0 Hz: ACCELERATION vs. TORQUE]
+Joint                | Accel Ripple (rad/s^2)    | Torque Ripple (Nm)  
+----------------------------------------------------------------------
+Joint 1 (Base)       | 0.001600                  | 0.031144            
+Joint 2 (Shoulder)   | 0.198876                  | 1.775655            
+Joint 3 (Elbow)      | 0.376291                  | 0.015882            
+Joint 4 (Wrist)      | 0.144423                  | 0.011542            
+
+[ISOLATION RESULTS]
+Algorithm via Acceleration  -> Flagged: Joint 3 (Elbow)
+Algorithm via Torque        -> Flagged: Joint 2 (Shoulder)
+
+Saved control & diagnostic log to: /root/4DoF_arm_RTC/01_Diagnostic_Boundaries/cpp_port/sim_log.csv
