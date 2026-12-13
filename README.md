@@ -41,7 +41,15 @@ We first run these tasks sequentially in a [deterministic single-rate `50 Hz` C+
 ### 2. Multi-Rate Period Scaling & MPC Horizon Coupling (`T1` vs. `T2`)
 Because the single-rate C++20 tasks finish in microseconds, a natural question is how fast `T1`, `T2`, and `T3` *should* run—and whether pushing rates to `1 kHz` or `10 kHz` improves closed-loop control. In our [multi-rate scaling & `--spin-wait` experiments](01_Diagnostic_Boundaries/cpp_port/rate_experiment_results.md), we compare `500 / 50 / 10 Hz`, `1k / 100 / 20 Hz`, and `10k / 2k / 100 Hz` (see the full [control–timing coupling analysis](docs/multirate_architecture.md#2-controltiming-coupling-t1-inner-servo-vs-t2-nmpc-horizon)).
 
-Shrinking `T2` to `0.5 ms` at fixed `N = 10` collapses the prediction horizon (`H = N · T2 = 5 ms`) and drives RMSE to `1,775 mm` despite sub-microsecond jitter; on Linux `SCHED_FIFO` + `clock_nanosleep(TIMER_ABSTIME)`, both `500 / 50 / 10 Hz` (`N = 10`, `0 / 3,000` misses, `0.021 ms` P99 jitter) and `1000 / 100 / 20 Hz` (`N = 20`, `0 / 6,000` misses, `0.061 ms` P99 jitter, `0.339 ms` WCRT) meet every deadline without busy-spinning, while `500 / 50 / 10 Hz` keeps worst-case CPU utilization at `6.87%` vs. `36.57%` (`U_LL(3) = 77.98%`).
+Shrinking `T2` to `0.5 ms` at fixed `N = 10` collapses the prediction horizon (`H = N · T2 = 5 ms`) and drives RMSE to `1,775 mm` despite sub-microsecond jitter. Against the arm's `0.2 Hz` sweep (`T_traj = 5.0 s`), `H = 5 ms` previews only `0.1%` of a motion cycle (vs. `4%` at `H = 200 ms`). More fundamentally, unrolling the NMPC double-integrator dynamics ($q_{k+1} = q_k + T_2 \dot{q}_k$, $\dot{q}_{k+1} = \dot{q}_k + T_2 u_k$) over $N$ steps shows that position authority scales quadratically with $H$:
+
+$$q_N = q_0 + H\,\dot{q}_0 + \frac{N(N-1)}{2}\,T_2^2\,u \approx q_0 + H\,\dot{q}_0 + \frac{1}{2}\,H^2\,u$$
+
+Shrinking $T_2$ by $40\times$ ($20 \to 0.5\text{ ms}$) at fixed $N = 10$ reduces horizon position authority by $40^2 = 1{,}600\times$. Under fixed quadratic cost weights ($w_{\text{track}}, w_{\text{term}}, w_u$), setting $\partial J_{\text{MPC}} / \partial u = 0$ yields an effective proportional tracking gain that collapses as $H^2$:
+
+$$K_p(H) = \frac{w_{\text{eff}}\,\alpha\,H^2}{w_{\text{eff}}\,\alpha^2 H^4 + N w_u} \;\xrightarrow{H \to 0}\; \frac{w_{\text{eff}}\,\alpha}{N w_u}\,H^2 \propto (N T_2)^2$$
+
+Because control effort $w_u u^2$ barely reduces position error inside a `5 ms` window, the optimizer backs off—explaining why peak torque *drops* (`305 → 271 Nm`) even as tracking RMSE blows up to `1,775 mm`. Preserving tracking authority therefore couples rate selection directly to QP size ($H = N \cdot T_2 = \text{const} \Rightarrow N \propto 1/T_2$): on Linux `SCHED_FIFO` + `clock_nanosleep(TIMER_ABSTIME)`, both `500 / 50 / 10 Hz` (`N = 10`, `0 / 3,000` misses, `0.021 ms` P99 jitter) and `1000 / 100 / 20 Hz` (`N = 20`, `0 / 6,000` misses, `0.061 ms` P99 jitter, `0.339 ms` WCRT) meet every deadline without busy-spinning, while `500 / 50 / 10 Hz` keeps worst-case CPU utilization at `6.87%` vs. `36.57%` (`U_LL(3) = 77.98%`).
 
 ![Multi-Rate Scaling & Hybrid Spin-Wait Timer Results](01_Diagnostic_Boundaries/figure/rate_scaling_results.png)
 
